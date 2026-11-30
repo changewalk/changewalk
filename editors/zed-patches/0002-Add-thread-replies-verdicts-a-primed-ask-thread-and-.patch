@@ -1,4 +1,4 @@
-From 83c40e42c0a093d1ca919bb73319966650d2c9a9 Mon Sep 17 00:00:00 2001
+From 106cf12108cba81f8e34b3a50ba17204d3fe472d Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Tue, 27 Oct 2026 17:55:06 +0000
 Subject: [PATCH 02/12] Add thread replies, verdicts, a primed ask thread and
@@ -36,10 +36,10 @@ Subject: [PATCH 02/12] Add thread replies, verdicts, a primed ask thread and
  create mode 100644 crates/git_ui/src/review_summary_prompt.txt
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 10f7631b34..238cd8c0c6 100644
+index 7b4440d..66ce006 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -7084,6 +7084,7 @@ dependencies = [
+@@ -7087,6 +7087,7 @@ dependencies = [
   "menu",
   "multi_buffer",
   "notifications",
@@ -47,7 +47,7 @@ index 10f7631b34..238cd8c0c6 100644
   "picker",
   "pretty_assertions",
   "project",
-@@ -7096,6 +7097,7 @@ dependencies = [
+@@ -7099,6 +7100,7 @@ dependencies = [
   "serde",
   "serde_json",
   "settings",
@@ -56,10 +56,10 @@ index 10f7631b34..238cd8c0c6 100644
   "strum 0.28.0",
   "sysinfo 0.39.6",
 diff --git a/Cargo.toml b/Cargo.toml
-index 84ed944209..40b299731b 100644
+index a090642..39f8232 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -900,6 +900,7 @@ serde_path_to_error = "0.1.17"
+@@ -909,6 +909,7 @@ serde_path_to_error = "0.1.17"
  serde_urlencoded = "0.7"
  serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
  serde_yaml_ng = "0.10"
@@ -68,7 +68,7 @@ index 84ed944209..40b299731b 100644
  shellexpand = "3.1"
  shlex = "2.0"
 diff --git a/README.md b/README.md
-index 9f641fb384..8d7ccd1d09 100644
+index 9f641fb..8d7ccd1 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,3 +1,5 @@
@@ -78,10 +78,10 @@ index 9f641fb384..8d7ccd1d09 100644
  
  [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
-index e4d0fe51ed..2c801814ac 100644
+index 9cfba31..6889651 100644
 --- a/assets/keymaps/default-macos.json
 +++ b/assets/keymaps/default-macos.json
-@@ -1174,6 +1174,7 @@
+@@ -1176,6 +1176,7 @@
        "cmd-ctrl-y": "git::StageAll",
        "cmd-ctrl-shift-y": "git::UnstageAll",
        "cmd-alt-z": "git::RestoreAndNext",
@@ -90,7 +90,7 @@ index e4d0fe51ed..2c801814ac 100644
    },
    {
 diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
-index c5a19bccc8..e12edba7cb 100644
+index 78a91d1..881babb 100644
 --- a/crates/agent_ui/src/agent_panel.rs
 +++ b/crates/agent_ui/src/agent_panel.rs
 @@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
@@ -167,10 +167,10 @@ index c5a19bccc8..e12edba7cb 100644
                      |workspace, action: &ResolveConflictsWithAgent, window, cx| {
                          let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
 diff --git a/crates/agent_ui/src/agent_ui.rs b/crates/agent_ui/src/agent_ui.rs
-index 058c8c2e67..6ed2227c52 100644
+index 6b6e1f9..bc720e0 100644
 --- a/crates/agent_ui/src/agent_ui.rs
 +++ b/crates/agent_ui/src/agent_ui.rs
-@@ -272,6 +272,9 @@ pub enum AgentThreadSource {
+@@ -268,6 +268,9 @@ pub enum AgentThreadSource {
      AgentPanel,
      GitPanel,
      Sidebar,
@@ -180,7 +180,7 @@ index 058c8c2e67..6ed2227c52 100644
  }
  
  impl AgentThreadSource {
-@@ -280,6 +283,7 @@ impl AgentThreadSource {
+@@ -276,6 +279,7 @@ impl AgentThreadSource {
              Self::AgentPanel => "agent_panel",
              Self::GitPanel => "git_panel",
              Self::Sidebar => "sidebar",
@@ -189,10 +189,10 @@ index 058c8c2e67..6ed2227c52 100644
      }
  }
 diff --git a/crates/agent_ui/src/conversation_view.rs b/crates/agent_ui/src/conversation_view.rs
-index 80c42449d6..056b8822af 100644
+index d33fc64..673daca 100644
 --- a/crates/agent_ui/src/conversation_view.rs
 +++ b/crates/agent_ui/src/conversation_view.rs
-@@ -802,6 +802,9 @@ pub enum AcpServerViewEvent {
+@@ -806,6 +806,9 @@ pub enum AcpServerViewEvent {
  impl EventEmitter<AcpServerViewEvent> for ConversationView {}
  
  pub struct ConversationView {
@@ -202,7 +202,7 @@ index 80c42449d6..056b8822af 100644
      agent: Rc<dyn AgentServer>,
      connection_store: Entity<AgentConnectionStore>,
      connection_key: Agent,
-@@ -1121,6 +1124,7 @@ impl ConversationView {
+@@ -1125,6 +1128,7 @@ impl ConversationView {
          let thread_id = thread_id.unwrap_or_else(ThreadId::new);
  
          Self {
@@ -210,7 +210,7 @@ index 80c42449d6..056b8822af 100644
              agent: agent.clone(),
              connection_store: connection_store.clone(),
              connection_key: connection_key.clone(),
-@@ -3405,11 +3409,32 @@ impl ConversationView {
+@@ -3410,11 +3414,32 @@ impl ConversationView {
          window: &mut Window,
          cx: &mut Context<Self>,
      ) {
@@ -244,10 +244,10 @@ index 80c42449d6..056b8822af 100644
          let Some(workspace) = self.workspace.upgrade() else {
              return false;
 diff --git a/crates/editor/src/actions.rs b/crates/editor/src/actions.rs
-index 6afc5a406e..08416d6167 100644
+index 1365399..3c2139d 100644
 --- a/crates/editor/src/actions.rs
 +++ b/crates/editor/src/actions.rs
-@@ -1072,3 +1072,43 @@ pub struct ConfirmEditReviewComment {
+@@ -1075,3 +1075,43 @@ pub struct ConfirmEditReviewComment {
  pub struct CancelEditReviewComment {
      pub id: usize,
  }
@@ -292,7 +292,7 @@ index 6afc5a406e..08416d6167 100644
 +    pub id: usize,
 +}
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index 576f6b5a30..b7c4828b2d 100644
+index 9ed7081..feb9d0f 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
 @@ -111,7 +111,6 @@ pub use element::{
@@ -300,7 +300,7 @@ index 576f6b5a30..b7c4828b2d 100644
      file_status_label_color, render_breadcrumb_text,
  };
 -pub use git::ReviewCommentSnapshot;
- pub use git::blame::{BlameRenderer, GitBlame};
+ pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
  pub use git::{
      DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
 @@ -120,6 +119,7 @@ pub use git::{
@@ -311,7 +311,7 @@ index 576f6b5a30..b7c4828b2d 100644
  pub use hover_popover::hover_markdown_style;
  pub use inlays::Inlay;
  pub use inline_input::InlineInputState;
-@@ -12617,6 +12617,23 @@ pub enum EditorEvent {
+@@ -12722,6 +12722,23 @@ pub enum EditorEvent {
          /// The new total count of review comments.
          total_count: usize,
      },
@@ -336,10 +336,10 @@ index 576f6b5a30..b7c4828b2d 100644
          text: Arc<str>,
      },
 diff --git a/crates/editor/src/element.rs b/crates/editor/src/element.rs
-index 262ec45637..fae10b3c49 100644
+index afc15a1..98890e0 100644
 --- a/crates/editor/src/element.rs
 +++ b/crates/editor/src/element.rs
-@@ -662,6 +662,11 @@ impl EditorElement {
+@@ -663,6 +663,11 @@ impl EditorElement {
          register_action(editor, window, Editor::delete_review_comment);
          register_action(editor, window, Editor::confirm_edit_review_comment_action);
          register_action(editor, window, Editor::cancel_edit_review_comment_action);
@@ -352,7 +352,7 @@ index 262ec45637..fae10b3c49 100644
          register_action(editor, window, Editor::go_to_next_change);
          register_action(editor, window, Editor::go_to_prev_reference);
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 67eccb4d40..42a73f3dc2 100644
+index 67eccb4..42a73f3 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -1,11 +1,15 @@
@@ -2175,7 +2175,7 @@ index 67eccb4d40..42a73f3dc2 100644
      }
  
 diff --git a/crates/feature_flags/src/flags.rs b/crates/feature_flags/src/flags.rs
-index 6a10534c0f..4cf0ebc4b6 100644
+index 6a10534..4cf0ebc 100644
 --- a/crates/feature_flags/src/flags.rs
 +++ b/crates/feature_flags/src/flags.rs
 @@ -33,8 +33,10 @@ impl FeatureFlag for DiffReviewFeatureFlag {
@@ -2192,10 +2192,10 @@ index 6a10534c0f..4cf0ebc4b6 100644
  }
  register_feature_flag!(DiffReviewFeatureFlag);
 diff --git a/crates/git_ui/Cargo.toml b/crates/git_ui/Cargo.toml
-index bcacf39057..099d7520cf 100644
+index b4b033a..dc8a4cb 100644
 --- a/crates/git_ui/Cargo.toml
 +++ b/crates/git_ui/Cargo.toml
-@@ -52,8 +52,10 @@ rand.workspace = true
+@@ -53,8 +53,10 @@ rand.workspace = true
  release_channel.workspace = true
  remote_connection.workspace = true
  schemars.workspace = true
@@ -2207,12 +2207,12 @@ index bcacf39057..099d7520cf 100644
  smallvec.workspace = true
  strum.workspace = true
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index a3937a4234..bf5c3ab505 100644
+index 42cef4a..e807cda 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
-@@ -2,15 +2,17 @@ use crate::{
-     branch_picker,
+@@ -3,15 +3,17 @@ use crate::{
      diff_multibuffer::DiffMultibuffer,
+     git_panel::GitStatusEntry,
      project_diff::{
 -        self, ClearReviewOrder, CompareWithBranch, DeployBranchDiff, PostReviewToGitLab,
 -        ProjectDiff, ReviewDiff, SuggestReviewOrder, render_post_review_to_gitlab_button,
@@ -2231,7 +2231,7 @@ index a3937a4234..bf5c3ab505 100644
      actions::SendReviewToAgent,
  };
  use git::{repository::DiffType, status::FileStatus};
-@@ -33,13 +35,13 @@ use std::{
+@@ -34,13 +36,13 @@ use std::{
  };
  use ui::{DiffStat, Divider, PopoverMenu, Tooltip, prelude::*};
  use workspace::{
@@ -2248,7 +2248,7 @@ index a3937a4234..bf5c3ab505 100644
  
  /// The workspace item for a branch (merge-base) diff: "Changes since {branch}".
  /// It wraps a single [`DiffMultibuffer`] over [`DiffBase::Merge`] and delegates
-@@ -51,6 +53,10 @@ pub struct BranchDiff {
+@@ -52,6 +54,10 @@ pub struct BranchDiff {
      project: Entity<Project>,
      workspace: WeakEntity<Workspace>,
      _diff_event_subscription: Subscription,
@@ -2259,7 +2259,7 @@ index a3937a4234..bf5c3ab505 100644
  }
  
  struct BranchDiffAddon {
-@@ -274,6 +280,23 @@ impl BranchDiff {
+@@ -278,6 +284,23 @@ impl BranchDiff {
          });
      }
  
@@ -2283,7 +2283,7 @@ index a3937a4234..bf5c3ab505 100644
      pub(crate) fn deploy_branch_diff_with_base_ref(
          workspace: &mut Workspace,
          project: Entity<Project>,
-@@ -324,8 +347,10 @@ impl BranchDiff {
+@@ -336,8 +359,10 @@ impl BranchDiff {
                      item.diff.update(cx, |diff, cx| {
                          diff.load_merge_request(review.merge_request_file, cx);
                          diff.suggest_review_order_when_loaded(window, cx)
@@ -2295,19 +2295,19 @@ index a3937a4234..bf5c3ab505 100644
              }
              return;
          }
-@@ -361,8 +386,10 @@ impl BranchDiff {
-                                 item.diff.update(cx, |diff, cx| {
-                                     diff.load_merge_request(review.merge_request_file, cx);
-                                     diff.suggest_review_order_when_loaded(window, cx)
--                                })
-+                                });
-+                                item.prepare_ask_thread_when_ordered(window, cx);
-                             });
-+                            Self::close_other_tabs(workspace, window, cx);
-                         }
-                     })
-                     .ok();
-@@ -464,7 +491,11 @@ impl BranchDiff {
+@@ -365,8 +390,10 @@ impl BranchDiff {
+                 item.diff.update(cx, |diff, cx| {
+                     diff.load_merge_request(review.merge_request_file, cx);
+                     diff.suggest_review_order_when_loaded(window, cx)
+-                })
++                });
++                item.prepare_ask_thread_when_ordered(window, cx);
+             });
++            Self::close_other_tabs(workspace, window, cx);
+         }
+     }
+ 
+@@ -437,7 +464,11 @@ impl BranchDiff {
                  Capability::ReadWrite,
                  "No changes",
                  move |editor, cx| {
@@ -2320,7 +2320,7 @@ index a3937a4234..bf5c3ab505 100644
                      editor.rhs_editor().update(cx, move |rhs_editor, _cx| {
                          rhs_editor.set_read_only(false);
                          rhs_editor.register_addon(BranchDiffAddon {
-@@ -495,6 +526,8 @@ impl BranchDiff {
+@@ -468,6 +499,8 @@ impl BranchDiff {
              project,
              workspace: workspace.downgrade(),
              _diff_event_subscription: diff_event_subscription,
@@ -2329,7 +2329,7 @@ index a3937a4234..bf5c3ab505 100644
          }
      }
  
-@@ -557,6 +590,95 @@ impl BranchDiff {
+@@ -548,6 +581,95 @@ impl BranchDiff {
              .detach_and_notify_err(workspace, window, cx);
      }
  
@@ -2425,15 +2425,16 @@ index a3937a4234..bf5c3ab505 100644
      fn suggest_review_order(
          &mut self,
          _: &SuggestReviewOrder,
-@@ -580,11 +702,61 @@ impl BranchDiff {
+@@ -571,11 +693,61 @@ impl BranchDiff {
      fn post_review_to_gitlab(
          &mut self,
          _: &PostReviewToGitLab,
 -        _window: &mut Window,
 +        window: &mut Window,
-+        cx: &mut Context<Self>,
-+    ) {
-+        self.diff
+         cx: &mut Context<Self>,
+     ) {
+         self.diff
+-            .update(cx, |diff, cx| diff.post_review_to_gitlab(cx));
 +            .update(cx, |diff, cx| diff.post_review_to_gitlab(window, cx));
 +    }
 +
@@ -2481,15 +2482,14 @@ index a3937a4234..bf5c3ab505 100644
 +        &mut self,
 +        _: &ToggleChangesSinceReview,
 +        _: &mut Window,
-         cx: &mut Context<Self>,
-     ) {
-         self.diff
--            .update(cx, |diff, cx| diff.post_review_to_gitlab(cx));
++        cx: &mut Context<Self>,
++    ) {
++        self.diff
 +            .update(cx, |diff, cx| diff.toggle_changes_since_review(cx));
      }
  
      #[cfg(any(test, feature = "test-support"))]
-@@ -792,9 +964,16 @@ impl Render for BranchDiff {
+@@ -783,9 +955,16 @@ impl Render for BranchDiff {
          div()
              .size_full()
              .on_action(cx.listener(Self::review_diff))
@@ -2506,7 +2506,7 @@ index a3937a4234..bf5c3ab505 100644
              .child(self.diff.clone())
      }
  }
-@@ -922,7 +1101,7 @@ impl Render for BranchDiffToolbar {
+@@ -913,7 +1092,7 @@ impl Render for BranchDiffToolbar {
              .read(cx)
              .diff
              .read(cx)
@@ -2515,7 +2515,7 @@ index a3937a4234..bf5c3ab505 100644
          let (additions, deletions) = branch_diff
              .read(cx)
              .diff
-@@ -1036,7 +1215,7 @@ impl Render for BranchDiffToolbar {
+@@ -1028,7 +1207,7 @@ impl Render for BranchDiffToolbar {
              .when(show_review_button, |this| {
                  let focus_handle = focus_handle.clone();
                  this.child(Divider::vertical()).child(
@@ -2524,7 +2524,7 @@ index a3937a4234..bf5c3ab505 100644
                          .start_icon(
                              Icon::new(IconName::ZedAssistant)
                                  .size(IconSize::Small)
-@@ -1044,15 +1223,16 @@ impl Render for BranchDiffToolbar {
+@@ -1036,15 +1215,16 @@ impl Render for BranchDiffToolbar {
                          )
                          .tooltip(move |_, cx| {
                              Tooltip::with_meta_in(
@@ -2545,7 +2545,7 @@ index a3937a4234..bf5c3ab505 100644
                          })),
                  )
              })
-@@ -1079,6 +1259,11 @@ impl Render for BranchDiffToolbar {
+@@ -1071,6 +1251,11 @@ impl Render for BranchDiffToolbar {
                              })),
                      )
              })
@@ -2558,7 +2558,7 @@ index a3937a4234..bf5c3ab505 100644
  }
  
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 9620c48828..d4c39e46a6 100644
+index 3860cb2..5dfd1e0 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -2,10 +2,15 @@ use crate::{
@@ -3243,10 +3243,10 @@ index 9620c48828..d4c39e46a6 100644
                  .child(title_row)
                  .children(description)
 +                .children(summary)
-+                .into_any_element(),
-+        )
-+    }
-+
+                 .into_any_element(),
+         )
+     }
+ 
 +    /// Follows a drag of the description's bottom edge, keeping the height
 +    /// between a few lines and the window.
 +    fn drag_description_edge(
@@ -3407,10 +3407,10 @@ index 9620c48828..d4c39e46a6 100644
 +                        .child(summary.editor.clone()),
 +                )
 +                .child(buttons)
-                 .into_any_element(),
-         )
-     }
- 
++                .into_any_element(),
++        )
++    }
++
 +    /// The user's own comments, posted or not, with their place in the new
 +    /// version of the file, for the summary prompt.
 +    fn own_comments_for_summary(&self, cx: &App) -> Vec<SummaryComment> {
@@ -4280,7 +4280,7 @@ index 9620c48828..d4c39e46a6 100644
                              )
                              .into_any_element()
                      }),
-@@ -1451,7 +2721,7 @@ impl DiffMultibuffer {
+@@ -1456,7 +2726,7 @@ impl DiffMultibuffer {
                  })?;
              }
          }
@@ -4289,15 +4289,15 @@ index 9620c48828..d4c39e46a6 100644
              if !buffers_to_fold.is_empty() {
                  this.editor.update(cx, |editor, cx| {
                      editor
-@@ -1461,6 +2731,7 @@ impl DiffMultibuffer {
+@@ -1470,6 +2740,7 @@ impl DiffMultibuffer {
+                 this.pending_scroll.take();
              }
-             this.pending_scroll.take();
              this.update_review_order_blocks(cx);
 +            this.restore_held_review_comments(window, cx);
              cx.notify();
          })?;
  
-@@ -1645,6 +2916,11 @@ impl Render for DiffMultibuffer {
+@@ -1654,6 +2925,11 @@ impl Render for DiffMultibuffer {
              .track_focus(&self.focus_handle)
              .key_context(if is_empty { "EmptyPane" } else { "GitDiff" })
              .bg(cx.theme().colors().editor_background)
@@ -4309,7 +4309,7 @@ index 9620c48828..d4c39e46a6 100644
              .flex()
              .items_center()
              .justify_center()
-@@ -1712,6 +2988,77 @@ impl Render for DiffMultibuffer {
+@@ -1721,6 +2997,77 @@ impl Render for DiffMultibuffer {
      }
  }
  
@@ -4388,10 +4388,10 @@ index 9620c48828..d4c39e46a6 100644
  fn text_request(prompt: String, model: &LanguageModel, cx: &App) -> LanguageModelRequest {
      LanguageModelRequest {
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index 298fb9066f..f2b474bed5 100644
+index b6bce38..cef1c26 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -55,6 +55,7 @@ pub mod picker_prompt;
+@@ -56,6 +56,7 @@ pub mod picker_prompt;
  pub mod project_diff;
  pub(crate) mod remote_output;
  pub mod repository_selector;
@@ -4400,7 +4400,7 @@ index 298fb9066f..f2b474bed5 100644
  pub mod solo_diff_view;
  pub mod staged_diff;
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index c757a949b9..5699fdb609 100644
+index c757a94..5699fdb 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
@@ -5134,7 +5134,7 @@ index c757a949b9..5699fdb609 100644
      fn first_merge_request_iid_reads_the_list_and_rejects_an_empty_one() {
          let listed = r#"[{"iid": 1565, "web_url": "https://gitlab.com/x/-/merge_requests/1565"}]"#;
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 620c772d8b..9aa9e1359c 100644
+index 620c772..9aa9e13 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -55,6 +55,9 @@ actions!(
@@ -5440,7 +5440,7 @@ index 620c772d8b..9aa9e1359c 100644
          diff.update_in(cx, |diff, window, cx| {
 diff --git a/crates/git_ui/src/review_cache.rs b/crates/git_ui/src/review_cache.rs
 new file mode 100644
-index 0000000000..34d591e4a4
+index 0000000..34d591e
 --- /dev/null
 +++ b/crates/git_ui/src/review_cache.rs
 @@ -0,0 +1,151 @@
@@ -5596,7 +5596,7 @@ index 0000000000..34d591e4a4
 +    }
 +}
 diff --git a/crates/git_ui/src/review_notes_prompt.txt b/crates/git_ui/src/review_notes_prompt.txt
-index ac313c6f64..85bdc60cd9 100644
+index ac313c6..85bdc60 100644
 --- a/crates/git_ui/src/review_notes_prompt.txt
 +++ b/crates/git_ui/src/review_notes_prompt.txt
 @@ -5,6 +5,7 @@ Below is a list of the changed files, with their git status, line counts, and th
@@ -5608,7 +5608,7 @@ index ac313c6f64..85bdc60cd9 100644
  - "line" is a line number shown on a "+" line of that file. Put the note on the first line of the part it describes.
  
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
-index 6d231d5f9d..2c11bc881c 100644
+index 6d231d5..2c11bc8 100644
 --- a/crates/git_ui/src/review_order.rs
 +++ b/crates/git_ui/src/review_order.rs
 @@ -75,6 +75,38 @@ impl ReviewOrder {
@@ -5985,7 +5985,7 @@ index 6d231d5f9d..2c11bc881c 100644
  
      #[test]
 diff --git a/crates/git_ui/src/review_order_prompt.txt b/crates/git_ui/src/review_order_prompt.txt
-index 8ab4b2c993..2309fcf5be 100644
+index 8ab4b2c..2309fcf 100644
 --- a/crates/git_ui/src/review_order_prompt.txt
 +++ b/crates/git_ui/src/review_order_prompt.txt
 @@ -3,7 +3,8 @@ You help a code reviewer read a diff in the best order.
@@ -6000,7 +6000,7 @@ index 8ab4b2c993..2309fcf5be 100644
  - End with files a reviewer can skim: generated code, lock files, formatting, renames, and config.
 diff --git a/crates/git_ui/src/review_reply_prompt.txt b/crates/git_ui/src/review_reply_prompt.txt
 new file mode 100644
-index 0000000000..4bd6460736
+index 0000000..4bd6460
 --- /dev/null
 +++ b/crates/git_ui/src/review_reply_prompt.txt
 @@ -0,0 +1,10 @@
@@ -6016,7 +6016,7 @@ index 0000000000..4bd6460736
 +Reply with the message text only, no preamble.
 diff --git a/crates/git_ui/src/review_summary_prompt.txt b/crates/git_ui/src/review_summary_prompt.txt
 new file mode 100644
-index 0000000000..2c938b8816
+index 0000000..2c938b8
 --- /dev/null
 +++ b/crates/git_ui/src/review_summary_prompt.txt
 @@ -0,0 +1,11 @@
@@ -6032,10 +6032,10 @@ index 0000000000..2c938b8816
 +
 +Reply with the comment text only, no preamble.
 diff --git a/crates/zed_actions/src/lib.rs b/crates/zed_actions/src/lib.rs
-index 149991a64d..9c57b4e2b0 100644
+index 9712b95..7b5f640 100644
 --- a/crates/zed_actions/src/lib.rs
 +++ b/crates/zed_actions/src/lib.rs
-@@ -627,6 +627,25 @@ pub mod agent {
+@@ -629,6 +629,25 @@ pub mod agent {
          pub base_ref: SharedString,
      }
  

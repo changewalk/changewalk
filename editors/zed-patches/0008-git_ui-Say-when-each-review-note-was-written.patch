@@ -1,4 +1,4 @@
-From 655af8f61b646508b0ff19606a1969118763626c Mon Sep 17 00:00:00 2001
+From ba30fd77886d050c3837588ab1afa76cd235fece Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 16:59:17 +0000
 Subject: [PATCH 08/12] git_ui: Say when each review note was written
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  4 files changed, 154 insertions(+), 9 deletions(-)
 
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index e82e20d81c..588d8aa2e6 100644
+index e82e20d..588d8aa 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -175,6 +175,8 @@ pub(super) struct DiffHunkKey {
@@ -134,10 +134,10 @@ index e82e20d81c..588d8aa2e6 100644
              .child(if is_editing {
                  // Editing mode: show close and confirm buttons
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 9a2ecd983a..4705c501a6 100644
+index b7dabc1..d00cd98 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
-@@ -1681,6 +1681,7 @@ mod tests {
+@@ -1672,6 +1672,7 @@ mod tests {
              id: None,
              author: author.into(),
              body: body.into(),
@@ -146,7 +146,7 @@ index 9a2ecd983a..4705c501a6 100644
          let open_thread = |notes: Vec<RemoteNote>| GeneralDiscussion {
              id: "open".into(),
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index adf422cf4a..84e8e1a52c 100644
+index 5cc8165..04f264b 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -225,6 +225,8 @@ struct GeneralThread {
@@ -257,7 +257,7 @@ index adf422cf4a..84e8e1a52c 100644
                      }),
                      window,
                      cx,
-@@ -4196,6 +4226,35 @@ fn preview_of(body: &str) -> String {
+@@ -4205,6 +4235,35 @@ fn preview_of(body: &str) -> String {
      preview
  }
  
@@ -293,7 +293,7 @@ index adf422cf4a..84e8e1a52c 100644
  /// Seconds since the Unix epoch for one of GitLab's ISO 8601 timestamps.
  fn parse_timestamp(text: &str) -> Option<i64> {
      time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
-@@ -4402,3 +4461,38 @@ fn tree_sort_path(repo_path: &RelPath) -> Arc<RelPath> {
+@@ -4411,3 +4470,38 @@ fn tree_sort_path(repo_path: &RelPath) -> Arc<RelPath> {
          .map(|path| path.into_arc())
          .unwrap_or_else(|_| repo_path.into_arc())
  }
@@ -333,7 +333,7 @@ index adf422cf4a..84e8e1a52c 100644
 +    }
 +}
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index 4ac31adf1b..7349938107 100644
+index 4ac31ad..7349938 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -290,6 +290,8 @@ pub struct RemoteNote {

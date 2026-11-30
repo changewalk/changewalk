@@ -1,4 +1,4 @@
-From 032b674851ad878aae4fa10edd0ccfc245673e01 Mon Sep 17 00:00:00 2001
+From 47c770a1458502a75dc645d58a94d135b9421c1f Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 17:35:28 +0000
 Subject: [PATCH 09/12] git_ui: Keep a thread on its line when the diff is
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  3 files changed, 172 insertions(+), 19 deletions(-)
 
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 588d8aa2e6..6a0b891c6a 100644
+index 588d8aa..6a0b891 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -1315,11 +1315,12 @@ impl Editor {
@@ -49,7 +49,7 @@ index 588d8aa2e6..6a0b891c6a 100644
          let records: Vec<ReviewCommentRecord> = self
              .stored_review_comments
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 84e8e1a52c..b1192084d9 100644
+index 04f264b..4d66f4d 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -2846,8 +2846,8 @@ impl DiffMultibuffer {
@@ -140,7 +140,7 @@ index 84e8e1a52c..b1192084d9 100644
                      + 1;
                  let first_line = comment.text.lines().next().unwrap_or_default().trim();
                  let snippet: String = first_line.chars().take(70).collect();
-@@ -4140,6 +4165,11 @@ impl Render for DiffMultibuffer {
+@@ -4149,6 +4174,11 @@ impl Render for DiffMultibuffer {
  
  /// Multibuffer anchors from the start of `start_row` to the end of `end_row`
  /// in `buffer`, if the diff shows those lines.
@@ -152,7 +152,7 @@ index 84e8e1a52c..b1192084d9 100644
  fn anchor_range_for_rows(
      snapshot: &multi_buffer::MultiBufferSnapshot,
      buffer: &language::BufferSnapshot,
-@@ -4149,7 +4179,7 @@ fn anchor_range_for_rows(
+@@ -4158,7 +4188,7 @@ fn anchor_range_for_rows(
      let max_row = buffer.max_point().row;
      let start_row = start_row.min(max_row);
      let end_row = end_row.min(max_row).max(start_row);
@@ -162,7 +162,7 @@ index 84e8e1a52c..b1192084d9 100644
          .anchor_in_excerpt(buffer.anchor_before(Point::new(end_row, buffer.line_len(end_row))))?;
      Some(start..end)
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 70aadb86ed..ee528b9c8e 100644
+index 70aadb8..ee528b9 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -2721,6 +2721,120 @@ mod tests {

@@ -1,4 +1,4 @@
-From 32a6905b6f8535e1e4740c6e649aa780c021a6c4 Mon Sep 17 00:00:00 2001
+From 96d3c984f8b7a94f204b1b84897dd15503f3ca31 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Fri, 6 Nov 2026 11:21:55 +0000
 Subject: [PATCH 04/12] bundle-mac: Support local installs without Xcode, a
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  1 file changed, 18 insertions(+), 6 deletions(-)
 
 diff --git a/script/bundle-mac b/script/bundle-mac
-index 6e1489f31a..9becad82f0 100755
+index 1eddc22..a92ea86 100755
 --- a/script/bundle-mac
 +++ b/script/bundle-mac
 @@ -105,6 +105,13 @@ script/generate-licenses
@@ -31,7 +31,7 @@ index 6e1489f31a..9becad82f0 100755
  echo "Compiling zed binaries"
  if [[ "$target_dir" = "release" ]]; then
      cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin zed --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
-@@ -249,18 +256,23 @@ function sign_app_binaries() {
+@@ -263,18 +270,23 @@ function sign_app_binaries() {
      bundle_name=$(basename "$app_path")
  
      if [ "$local_install" = true ]; then

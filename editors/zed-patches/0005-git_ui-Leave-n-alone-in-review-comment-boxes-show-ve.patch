@@ -1,4 +1,4 @@
-From 66b8b14b24ad2f49265660d3b3cb2534f4a573c6 Mon Sep 17 00:00:00 2001
+From fc9a6800d6a7e81cd6f631f25383842ce191c73a Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 17:50:38 +0000
 Subject: [PATCH 05/12] git_ui: Leave n alone in review comment boxes, show
@@ -25,10 +25,10 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  4 files changed, 61 insertions(+), 7 deletions(-)
 
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
-index 7ab117ebb6..488da88765 100644
+index 6ac6e94..7c21033 100644
 --- a/assets/keymaps/default-macos.json
 +++ b/assets/keymaps/default-macos.json
-@@ -1179,20 +1179,32 @@
+@@ -1181,20 +1181,32 @@
    },
    {
      // Stepping through the review comments; with vim on this takes `n` from
@@ -65,10 +65,10 @@ index 7ab117ebb6..488da88765 100644
      "context": "CommitEditor > Editor",
      "use_key_equivalents": true,
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 4ecf9254e0..d8b4d5b631 100644
+index b373109..f43bfb6 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
-@@ -1084,11 +1084,16 @@ impl SerializableItem for BranchDiff {
+@@ -1075,11 +1075,16 @@ impl SerializableItem for BranchDiff {
  
  pub struct BranchDiffToolbar {
      branch_diff: Option<WeakEntity<BranchDiff>>,
@@ -86,7 +86,7 @@ index 4ecf9254e0..d8b4d5b631 100644
      }
  
      fn branch_diff(&self, _: &App) -> Option<Entity<BranchDiff>> {
-@@ -1118,6 +1123,10 @@ impl ToolbarItemView for BranchDiffToolbar {
+@@ -1109,6 +1114,10 @@ impl ToolbarItemView for BranchDiffToolbar {
          self.branch_diff = active_pane_item
              .and_then(|item| item.act_as::<BranchDiff>(cx))
              .map(|entity| entity.downgrade());
@@ -98,7 +98,7 @@ index 4ecf9254e0..d8b4d5b631 100644
              ToolbarItemLocation::PrimaryRight
          } else {
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 77f948a55d..09cffe3d13 100644
+index 92825a4..8aca54d 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -1362,6 +1362,26 @@ impl DiffMultibuffer {
@@ -129,7 +129,7 @@ index 77f948a55d..09cffe3d13 100644
                          this.load_merge_request_details(cx);
                          this.show_review_toast(format!("{what} on !{iid}"), cx);
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index ef7e3f58a8..266ac62845 100644
+index ef7e3f5..266ac62 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -908,6 +908,8 @@ pub(crate) mod persistence {

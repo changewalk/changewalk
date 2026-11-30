@@ -1,4 +1,4 @@
-From 1433ad823739fb2f2bd6b5408061bed249e11f07 Mon Sep 17 00:00:00 2001
+From 9d03d2ceb7ed21c3de88c1f56c04b3fca49bea23 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 16:50:56 +0000
 Subject: [PATCH 07/12] git_ui: Show and start threads on the merge request
@@ -27,10 +27,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  4 files changed, 1272 insertions(+), 122 deletions(-)
 
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index d8b4d5b631..9a2ecd983a 100644
+index f43bfb6..b7dabc1 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
-@@ -5,9 +5,9 @@ use crate::{
+@@ -6,9 +6,9 @@ use crate::{
          self, ApproveMergeRequest, AskAboutDiff, ClearReviewOrder, CompareWithBranch,
          DeployBranchDiff, FinishReview, GoToReviewComment, MarkReviewed, NextReviewComment,
          PostReviewToGitLab, PreviousReviewComment, ProjectDiff, RefreshReviewThreads, ReviewDiff,
@@ -43,7 +43,7 @@ index d8b4d5b631..9a2ecd983a 100644
      },
  };
  use agent_settings::AgentSettings;
-@@ -731,6 +731,16 @@ impl BranchDiff {
+@@ -722,6 +722,16 @@ impl BranchDiff {
              .update(cx, |diff, cx| diff.toggle_review_summary(window, cx));
      }
  
@@ -60,7 +60,7 @@ index d8b4d5b631..9a2ecd983a 100644
      fn approve_merge_request(
          &mut self,
          _: &ApproveMergeRequest,
-@@ -1010,6 +1020,7 @@ impl Render for BranchDiff {
+@@ -1001,6 +1011,7 @@ impl Render for BranchDiff {
              .on_action(cx.listener(Self::post_review_to_gitlab))
              .on_action(cx.listener(Self::refresh_review_threads))
              .on_action(cx.listener(Self::finish_review))
@@ -68,7 +68,7 @@ index d8b4d5b631..9a2ecd983a 100644
              .on_action(cx.listener(Self::approve_merge_request))
              .on_action(cx.listener(Self::mark_reviewed))
              .on_action(cx.listener(Self::toggle_merge_request_description))
-@@ -1618,6 +1629,156 @@ mod tests {
+@@ -1609,6 +1620,156 @@ mod tests {
          );
      }
  
@@ -226,7 +226,7 @@ index d8b4d5b631..9a2ecd983a 100644
      async fn test_branch_diff_action_matches_existing_item_by_base_ref(cx: &mut TestAppContext) {
          init_test(cx);
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 108c7d895f..adf422cf4a 100644
+index 5a356fc..5cc8165 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -3,8 +3,8 @@ use crate::{
@@ -1096,7 +1096,7 @@ index 108c7d895f..adf422cf4a 100644
                      })
                      .ok();
                  }
-@@ -3429,6 +4183,19 @@ fn render_review_note(
+@@ -3438,6 +4192,19 @@ fn render_review_note(
          .into_any_element()
  }
  
@@ -1117,7 +1117,7 @@ index 108c7d895f..adf422cf4a 100644
  fn parse_timestamp(text: &str) -> Option<i64> {
      time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index f7aafb74c2..4ac31adf1b 100644
+index f7aafb7..4ac31ad 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -292,6 +292,26 @@ pub struct RemoteNote {
@@ -1609,7 +1609,7 @@ index f7aafb74c2..4ac31adf1b 100644
      fn project_path_comes_off_the_web_url() {
          assert_eq!(
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 266ac62845..70aadb86ed 100644
+index 266ac62..70aadb8 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -74,6 +74,10 @@ actions!(

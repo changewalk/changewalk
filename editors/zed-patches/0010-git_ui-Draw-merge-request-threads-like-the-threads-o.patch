@@ -1,4 +1,4 @@
-From f812dfe28464b784c43b79df2f996469f4f3b491 Mon Sep 17 00:00:00 2001
+From d06da81254eaedc809be2679ca0e15e654edeee8 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 15:24:14 +0000
 Subject: [PATCH 10/12] git_ui: Draw merge request threads like the threads on
@@ -28,10 +28,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  create mode 100644 crates/git_ui/src/review_general_reply_prompt.txt
 
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 4705c501a6..e62111bfe6 100644
+index d00cd98..1b5a37d 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
-@@ -1630,8 +1630,9 @@ mod tests {
+@@ -1621,8 +1621,9 @@ mod tests {
      }
  
      /// Threads on the merge request itself have no line to sit under, so
@@ -43,7 +43,7 @@ index 4705c501a6..e62111bfe6 100644
      #[gpui::test]
      async fn test_merge_request_threads_show_under_the_description(cx: &mut TestAppContext) {
          use crate::gitlab_review::{GeneralDiscussion, RemoteNote};
-@@ -1723,11 +1724,47 @@ mod tests {
+@@ -1714,11 +1715,47 @@ mod tests {
              Some(("1 open general thread".to_string(), Color::Warning))
          );
  
@@ -93,7 +93,7 @@ index 4705c501a6..e62111bfe6 100644
          // A refresh brings a reply and keeps the thread open; the thread
          // GitLab no longer lists goes.
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index b1192084d9..a0ee4fe331 100644
+index 4d66f4d..25d385a 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -9,9 +9,9 @@ use crate::{
@@ -933,7 +933,7 @@ index b1192084d9..a0ee4fe331 100644
              return;
          };
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index ee528b9c8e..18bafc2662 100644
+index ee528b9..18bafc2 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -1197,6 +1197,35 @@ impl Render for ProjectDiffToolbar {
@@ -1099,7 +1099,7 @@ index ee528b9c8e..18bafc2662 100644
      /// reading its place off the screen there gives a line of the old file,
 diff --git a/crates/git_ui/src/review_general_reply_prompt.txt b/crates/git_ui/src/review_general_reply_prompt.txt
 new file mode 100644
-index 0000000000..c121cd170d
+index 0000000..c121cd1
 --- /dev/null
 +++ b/crates/git_ui/src/review_general_reply_prompt.txt
 @@ -0,0 +1,9 @@
@@ -1113,7 +1113,7 @@ index 0000000000..c121cd170d
 +
 +Reply with the message text only, no preamble.
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
-index 443d339a0a..c6719fe10a 100644
+index 443d339..c6719fe 100644
 --- a/crates/git_ui/src/review_order.rs
 +++ b/crates/git_ui/src/review_order.rs
 @@ -452,6 +452,24 @@ pub(crate) fn build_reply_prompt(

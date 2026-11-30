@@ -1,4 +1,4 @@
-From 5b18fb3204f6a10de99f5237a74bead23a0184f3 Mon Sep 17 00:00:00 2001
+From 73bbf2481ad4225e40af158e29ca8e4bbe20a5ef Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 18:38:16 +0000
 Subject: [PATCH 06/12] git_ui: Place review comments on the merge request's
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  2 files changed, 438 insertions(+), 70 deletions(-)
 
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 09cffe3d13..108c7d895f 100644
+index 8aca54d..5a356fc 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -1948,6 +1948,7 @@ impl DiffMultibuffer {
@@ -41,7 +41,7 @@ index 09cffe3d13..108c7d895f 100644
                                  )
                                  .into(),
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index 749135a27c..f7aafb74c2 100644
+index 749135a..f7aafb7 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -9,7 +9,10 @@ use futures::{AsyncWriteExt as _, StreamExt as _, stream};
