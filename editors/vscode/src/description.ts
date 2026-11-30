@@ -30,6 +30,8 @@ export function descriptionHtml(model: DescriptionModel): string {
     handoff.additions !== undefined || handoff.deletions !== undefined
       ? `<p class="counts">+${handoff.additions ?? 0} −${handoff.deletions ?? 0}</p>`
       : "";
+  // A local branch has no page on the host to link to.
+  const hostLink = handoff.web_url ? ` · <a href="${escapeAttr(handoff.web_url)}">open on host</a>` : "";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -39,7 +41,7 @@ export function descriptionHtml(model: DescriptionModel): string {
 </head>
 <body>
   <h1>${escapeHtml(handoff.title)}</h1>
-  <p class="meta">${escapeHtml(changeNumber(handoff))}${author} · <a href="${escapeAttr(handoff.web_url)}">open on host</a></p>
+  <p class="meta">${escapeHtml(changeNumber(handoff))}${author}${hostLink}</p>
   ${counts}
   ${standing(model)}
   ${lastReviewed(model)}

@@ -119,8 +119,84 @@ class GitLabBackend implements ReviewBackend {
   }
 }
 
-/** The backend for the change, chosen by its forge. */
+/** A local branch, which has no change on the host yet: there is nothing
+ *  there to read, and nowhere to write a comment or a verdict. */
+class LocalBackend implements ReviewBackend {
+  private refuse(): never {
+    throw new Error("this is a local branch, with no change on the host yet");
+  }
+
+  async fetchThreads(): Promise<{ onLines: RemoteThread[]; onChange: RemoteThread[] }> {
+    return { onLines: [], onChange: [] };
+  }
+
+  async fetchApprovals(): Promise<Approvals> {
+    return { approvedBy: [], userHasApproved: false };
+  }
+
+  async fetchReviewerState(): Promise<ReviewerState> {
+    return "unreviewed";
+  }
+
+  async fetchRelatedIssues(): Promise<RelatedIssue[]> {
+    return [];
+  }
+
+  async replyToThread(): Promise<void> {
+    this.refuse();
+  }
+
+  async setThreadResolved(): Promise<void> {
+    this.refuse();
+  }
+
+  async updateNote(): Promise<void> {
+    this.refuse();
+  }
+
+  async startThread(): Promise<void> {
+    this.refuse();
+  }
+
+  async postNote(): Promise<void> {
+    this.refuse();
+  }
+
+  async postDrafts(): Promise<{ posted: string[]; failed: PostFailure[] }> {
+    this.refuse();
+  }
+
+  async setApproval(): Promise<void> {
+    this.refuse();
+  }
+
+  async setChangesRequested(): Promise<void> {
+    this.refuse();
+  }
+
+  imageUploads(): Upload[] {
+    return [];
+  }
+
+  uploadCacheName(upload: Upload): string {
+    return upload.fileName;
+  }
+
+  async fetchUpload(): Promise<Buffer> {
+    this.refuse();
+  }
+
+  uploadFromLink(): Upload | undefined {
+    return undefined;
+  }
+}
+
+/** The backend for the change, chosen by its forge. A local branch is on no
+ *  host, whichever forge its clone points at. */
 export function makeBackend(repo: string, handoff: Handoff): ReviewBackend {
+  if (handoff.local) {
+    return new LocalBackend();
+  }
   if (handoff.forge === "github") {
     const ref = pullRefFromUrl(handoff.web_url, handoff.iid);
     if (!ref) {

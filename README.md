@@ -35,6 +35,8 @@ ordered multi-file diff with its description for now, and the rest is on the way
 - **Stacked changes** sit under the one they are stacked on, and are diffed
   against that branch rather than the default branch.
 - Your **own changes**, drafts included, listed alongside the ones you review.
+- Your **local branches** that have no change on the host yet, so you can read
+  your own work before you ship it (see [Local branches](#local-branches)).
 - Each host keeps its own words: a GitLab list is headed "Merge requests to
   review" and numbered `!1628`, a GitHub one "Pull requests to review" and
   `#1628`.
@@ -80,7 +82,8 @@ and the footer says so. The change most recently opened is marked
 with `●`, and the footer says when. The Approved column shows `✓ you`,
 `✓ you +1`, or `✓ 2`. The Diff column shows lines added and removed, and
 Comments the number of comments with how many are yours. A draft is marked
-`Draft ·` before its title, and a change you authored reads `you`.
+`Draft ·` before its title, and a change you authored reads `you`. A local
+branch reads `local` where a change has its number.
 
 A refresh updates the screen in stages: the lists first, then approvals and
 counts from the host, then line counts from the clone after a `git fetch`.
@@ -93,6 +96,39 @@ order at once; `CHANGEWALK_WARM_COUNT` overrides how many, and
 
 The last list shows at once from a cache and only changes when you press `r`,
 except on a first run with nothing cached, when it fetches straight away.
+
+## Local branches
+
+A branch you are working on is listed before it has a merge or pull request,
+marked `local`, so you can read your own work in the editor before you ship
+it. Nothing is pushed and no draft is opened. The branches have a section of
+their own, headed `Local branches`, below the changes from the host; with no
+such branch the list has no headings.
+
+Which branches count is read from git alone. A branch is listed when all of
+these are true:
+
+1. It is checked out in a worktree, the clone's own included. A workspace tool
+   that gives each workspace a worktree needs nothing more.
+2. It is not the default branch.
+3. No listed change has it as its branch; that change is its row.
+4. It has work that is not shipped: uncommitted files, or commits that would
+   change its base if merged. A branch that was squash-merged has none.
+5. It was worked on in the last 14 days, by its newest commit or its newest
+   uncommitted edit. `CHANGEWALK_LOCAL_DAYS` changes the 14, and 0 lists none.
+
+A clean branch with no commit of yours (by `git config user.email`) is taken
+for someone else's and left out.
+
+Enter opens the branch in the worktree that holds it, as it is: nothing is
+fetched, checked out, or moved, and uncommitted work is part of the diff. A
+branch built on the branch of a listed change is diffed against that change,
+which its Base column names. `g` does nothing, since there is no page to open.
+
+In Zed the diff opens in reading order with notes, without a description
+pane. VS Code and Cursor show the branch's commits as its description, with
+no threads and no verdict to give, since there is no change on the host to
+hold them.
 
 ## Requirements
 
@@ -177,6 +213,7 @@ bundle onboarding found. `--app` (or `ZED_APP`) overrides the bundle, and
 | `CHANGEWALK_WARM_COUNT` | How many top reviews to warm Zed's order cache for (default 5) |
 | `CHANGEWALK_ORDER_MODEL` | Model for the reading order |
 | `CHANGEWALK_NOTES_MODEL` | Model for the guiding notes |
+| `CHANGEWALK_LOCAL_DAYS` | How many days back a local branch counts as worked on (default 14; 0 lists none) |
 | `ZED_APP` | Path to the editor app bundle, same as `--app` (overrides onboarding) |
 | `GITLAB_TOKEN` | GitLab token, if not using `glab` |
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub token, if not using `gh` |
@@ -205,6 +242,11 @@ order and notes once the files have loaded.
 The file is written in GitLab's shape: a pull request goes in the same fields,
 its number as the `iid`, its source and target branches as the branches. The
 editor needs to know nothing about which host the change came from.
+
+A local branch has no number, and Zed asks the host about the change it is
+handed by its number, so Zed gets no file for one: only the worktree and the
+base. VS Code and Cursor get the file, marked `"local": true`, and ask the
+host nothing about it.
 
 ### Reading each host
 

@@ -83,3 +83,11 @@ test("formatNoteTime reads today, yesterday, and an older date", () => {
   assert.match(formatNoteTime("2026-11-14T08:30:00", now), /^Yesterday at /);
   assert.match(formatNoteTime("2026-01-02T08:30:00", now), /2026/);
 });
+
+test("descriptionHtml gives a local branch no number and no link to a host", () => {
+  const local: Handoff = { ...handoff, iid: 0, web_url: "", local: true };
+  const html = descriptionHtml(model({ handoff: local }));
+  assert.match(html, /<p class="meta">local<\/p>/);
+  assert.doesNotMatch(html, /open on host/);
+  assert.doesNotMatch(html, /!0/);
+});

@@ -140,6 +140,7 @@ impl Pull {
             }),
             draft: self.draft,
             mine,
+            local: false,
             counted_sha: None,
             details_current: false,
         }

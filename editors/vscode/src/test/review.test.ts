@@ -54,6 +54,10 @@ test("changeNumber uses each host's prefix", () => {
   assert.equal(changeNumber({ iid: 1628, forge: "github" } as Handoff), "#1628");
 });
 
+test("changeNumber gives a local branch no number", () => {
+  assert.equal(changeNumber({ iid: 0, forge: "gitlab", local: true } as Handoff), "local");
+});
+
 // --- Against a real git repo ------------------------------------------------
 
 let repo: string;

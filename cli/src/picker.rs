@@ -12,7 +12,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -30,12 +30,17 @@ enum FetchStage {
     Detailed(Vec<MergeRequest>),
     /// Line counts retaken from the clone after a fetch.
     Counted(Vec<MergeRequest>),
+    /// The user's own branches with no change on the host yet, read from
+    /// the clone's worktrees. They come apart from the host's list, since
+    /// neither waits on the other.
+    Local(Vec<MergeRequest>),
     Done,
 }
 
 type FetchResult = (Project, Result<FetchStage>);
 
 const NUMBER: Color = Color::Cyan;
+const LOCAL: Color = Color::LightBlue;
 const AUTHOR: Color = Color::Magenta;
 const DRAFT: Color = Color::DarkGray;
 const STACKED: Color = Color::Yellow;
@@ -47,6 +52,9 @@ const APPROVED: Color = Color::Green;
 const ADDED: Color = Color::Green;
 const REMOVED: Color = Color::Red;
 
+/// Heads the section of local branches. It is as long as the first column
+/// is wide, as `Merge requests` is.
+const LOCAL_HEADING: &str = "Local branches";
 /// Marks the merge request most recently opened in Zed.
 const OPENED_MARK: &str = "●";
 /// Turns in the footer while a refresh runs; one frame per draw.
@@ -106,7 +114,7 @@ pub fn run(
 ) -> Result<()> {
     let nothing_cached = cached.is_empty();
     let mut picker = Picker {
-        items: forge::order_as_stacks(cached, &default_branches),
+        items: in_sections(cached, &default_branches),
         selected: 0,
         description_scroll: 0,
         description_max_scroll: std::cell::Cell::new(0),
@@ -128,6 +136,10 @@ pub fn run(
     };
     if nothing_cached {
         picker.refresh();
+    } else {
+        // The cache holds only what the host listed; the local branches
+        // are read afresh, behind the list that is already on screen.
+        picker.scan_local();
     }
     let mut terminal = ratatui::init();
     let outcome = picker.event_loop(&mut terminal);
@@ -190,10 +202,17 @@ impl Picker {
                 KeyCode::Char('r') => self.refresh(),
                 KeyCode::Char('g') | KeyCode::Char('o') => {
                     if let Some(merge_request) = self.items.get(self.selected) {
-                        Command::new("open")
-                            .arg(&merge_request.web_url)
-                            .status()
-                            .ok();
+                        if merge_request.local {
+                            self.status = format!(
+                                "{} is a local branch, with no page to open",
+                                merge_request.source_branch
+                            );
+                        } else {
+                            Command::new("open")
+                                .arg(&merge_request.web_url)
+                                .status()
+                                .ok();
+                        }
                     }
                 }
                 KeyCode::Char('h') | KeyCode::Char('?') => self.show_help = true,
@@ -216,7 +235,7 @@ impl Picker {
         let Some(merge_request) = self.items.get(self.selected).cloned() else {
             return;
         };
-        self.status = format!("opening {} in {}…", merge_request.number(), self.ide.name());
+        self.status = format!("opening {} in {}…", label(&merge_request), self.ide.name());
         self.last_opened = Some(forge::remember_opened(&merge_request));
         let (sender, receiver) = mpsc::channel();
         let ide = self.ide;
@@ -325,12 +344,17 @@ impl Picker {
             let cached: Vec<MergeRequest> = self
                 .items
                 .iter()
-                .filter(|mr| mr.repo == project.repo)
+                .filter(|mr| mr.repo == project.repo && !mr.local)
                 .cloned()
                 .collect();
             thread::spawn(move || {
                 let send = |stage: Result<FetchStage>| sender.send((project.clone(), stage)).ok();
-                let mut list = match forge::fetch_lists(&project, role, &cached) {
+                let listed = forge::fetch_lists(&project, role, &cached);
+                // The local branches need only the clone, so they are read
+                // whether or not the host answered, against its list where
+                // it did and the last one known where it did not.
+                scan_local_branches(&project, listed.as_ref().unwrap_or(&cached), &sender);
+                let mut list = match listed {
                     Ok(list) => list,
                     Err(error) => {
                         send(Err(error));
@@ -395,6 +419,23 @@ impl Picker {
         self.fetches = Some(receiver);
     }
 
+    /// Reads each project's local branches on a thread of its own, with no
+    /// word to the host, for the start, when the list on screen is the
+    /// cached one.
+    fn scan_local(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        for project in &self.projects {
+            let listed: Vec<MergeRequest> = self
+                .items
+                .iter()
+                .filter(|mr| mr.repo == project.repo && !mr.local)
+                .cloned()
+                .collect();
+            scan_local_branches(project, &listed, &sender);
+        }
+        self.fetches = Some(receiver);
+    }
+
     fn receive_launch(&mut self) {
         let Some(receiver) = &self.launching else {
             return;
@@ -443,7 +484,7 @@ impl Picker {
     fn is_last_opened(&self, merge_request: &MergeRequest) -> bool {
         self.last_opened
             .as_ref()
-            .is_some_and(|opened| opened.web_url == merge_request.web_url)
+            .is_some_and(|opened| opened.id == merge_request.id())
     }
 
     fn select(&mut self, index: usize) {
@@ -462,10 +503,14 @@ impl Picker {
         loop {
             match receiver.try_recv() {
                 Ok((project, Ok(stage))) => {
-                    let fresh = match stage {
+                    // A stage brings the project's whole list from the
+                    // host, or all of its local branches; the other kind
+                    // of row is kept as it is.
+                    let (fresh, local) = match stage {
                         FetchStage::Listed(list)
                         | FetchStage::Detailed(list)
-                        | FetchStage::Counted(list) => list,
+                        | FetchStage::Counted(list) => (list, false),
+                        FetchStage::Local(list) => (list, true),
                         FetchStage::Done => {
                             self.pending_fetches = self.pending_fetches.saturating_sub(1);
                             if self.pending_fetches == 0 && !self.status.starts_with("could not") {
@@ -477,16 +522,27 @@ impl Picker {
                             continue;
                         }
                     };
-                    let selected_iid = self.items.get(self.selected).map(|mr| mr.iid);
+                    let selected = self.items.get(self.selected).map(MergeRequest::id);
+                    // A branch the host now lists a change for is that
+                    // change, and no longer a local branch.
+                    let on_host: HashSet<&str> = fresh
+                        .iter()
+                        .filter(|mr| !mr.local)
+                        .map(|mr| mr.source_branch.as_str())
+                        .collect();
                     let mut items: Vec<MergeRequest> = self
                         .items
                         .drain(..)
-                        .filter(|mr| mr.repo != project.repo)
+                        .filter(|mr| {
+                            mr.repo != project.repo
+                                || (mr.local != local
+                                    && !(mr.local && on_host.contains(mr.source_branch.as_str())))
+                        })
                         .collect();
                     items.extend(fresh);
-                    self.items = forge::order_as_stacks(items, &self.default_branches);
-                    self.selected = selected_iid
-                        .and_then(|iid| self.items.iter().position(|mr| mr.iid == iid))
+                    self.items = in_sections(items, &self.default_branches);
+                    self.selected = selected
+                        .and_then(|id| self.items.iter().position(|mr| mr.id() == id))
                         .unwrap_or(0);
                 }
                 Ok((_, Err(error))) => {
@@ -603,10 +659,11 @@ impl Picker {
         let parent_by_source: HashMap<(&PathBuf, &str), u64> = self
             .items
             .iter()
+            .filter(|mr| !mr.local)
             .map(|mr| ((&mr.repo, mr.source_branch.as_str()), mr.iid))
             .collect();
 
-        let rows = self.items.iter().enumerate().map(|(index, mr)| {
+        let change_rows = self.items.iter().enumerate().map(|(index, mr)| {
             let selected = index == self.selected;
             let opened = self.is_last_opened(mr);
             let guide = if mr.depth > 0 {
@@ -622,7 +679,13 @@ impl Picker {
                 Span::styled(guide, Style::default().fg(DIM)),
                 Span::styled(
                     mr.number(),
-                    Style::default().fg(if opened { OPENED } else { NUMBER }),
+                    Style::default().fg(if opened {
+                        OPENED
+                    } else if mr.local {
+                        LOCAL
+                    } else {
+                        NUMBER
+                    }),
                 ),
                 Span::styled(
                     if opened {
@@ -684,6 +747,34 @@ impl Picker {
             }
         });
 
+        // With local branches in the list, they and the host's changes
+        // each get a heading. A heading is a row of the table that cannot
+        // be selected, so the selected row sits further down than its item.
+        let sectioned = self.items.iter().any(|mr| mr.local);
+        let mut rows = Vec::new();
+        let mut selected_row = 0;
+        let mut section = None;
+        for ((index, mr), row) in self.items.iter().enumerate().zip(change_rows) {
+            if sectioned && section != Some(mr.local) {
+                if section.is_some() {
+                    // A blank line between the sections; `Row::default`
+                    // has no height.
+                    rows.push(Row::new([""]));
+                }
+                let heading = if mr.local {
+                    LOCAL_HEADING
+                } else {
+                    self.plural_noun()
+                };
+                rows.push(Row::new([heading]).style(Style::default().fg(HEADING).bold()));
+                section = Some(mr.local);
+            }
+            if index == self.selected {
+                selected_row = rows.len();
+            }
+            rows.push(row);
+        }
+
         let widths = [
             Constraint::Length(14),
             Constraint::Fill(3),
@@ -702,7 +793,7 @@ impl Picker {
             .header(header)
             .column_spacing(2)
             .block(block);
-        let mut state = TableState::default().with_selected(Some(self.selected));
+        let mut state = TableState::default().with_selected(Some(selected_row));
         frame.render_stateful_widget(table, area, &mut state);
     }
 
@@ -711,12 +802,12 @@ impl Picker {
         // last but the hints give way to a single `h help` first.
         let mut footer = vec![key_hint("h", "help")];
         if let Some(opened) = &self.last_opened
-            && let Some(merge_request) = self.items.iter().find(|mr| mr.web_url == opened.web_url)
+            && let Some(merge_request) = self.items.iter().find(|mr| mr.id() == opened.id)
         {
             footer.push(Span::styled(
                 format!(
                     " {OPENED_MARK} {} opened {} ",
-                    merge_request.number(),
+                    label(merge_request),
                     local_time(&opened.at)
                 ),
                 Style::default().fg(OPENED),
@@ -754,7 +845,10 @@ impl Picker {
             .border_style(Style::default().fg(DIM))
             .title(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(merge_request.number(), Style::default().fg(NUMBER)),
+                Span::styled(
+                    merge_request.number(),
+                    Style::default().fg(if merge_request.local { LOCAL } else { NUMBER }),
+                ),
                 Span::raw(" · "),
                 Span::styled(merge_request.title.clone(), Style::default().bold()),
                 Span::raw(" "),
@@ -765,17 +859,24 @@ impl Picker {
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .unwrap_or("(no description)");
-        let mut lines = vec![Line::from(Span::styled(
-            format!(" {}", merge_request.web_url),
-            Style::default().fg(DIM),
-        ))];
+        // A local branch has no page; its description starts with where
+        // its worktree is instead.
+        let mut lines = Vec::new();
+        if !merge_request.local {
+            lines.push(Line::from(Span::styled(
+                format!(" {}", merge_request.web_url),
+                Style::default().fg(DIM),
+            )));
+        }
         if !merge_request.approved_by.is_empty() {
             lines.push(Line::from(Span::styled(
                 format!(" ✓ Approved by {}", merge_request.approved_by.join(", ")),
                 Style::default().fg(APPROVED),
             )));
         }
-        lines.push(Line::from(""));
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
         lines.extend(render_markdown(text));
         let inner = block.inner(area);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
@@ -791,6 +892,46 @@ impl Picker {
             area,
         );
     }
+}
+
+/// Orders the list as two sections: the host's changes as stacks, then
+/// the user's local branches, newest first. A local branch built on a
+/// change stays in its own section and names that change as its base.
+fn in_sections(
+    items: Vec<MergeRequest>,
+    default_branches: &HashMap<PathBuf, String>,
+) -> Vec<MergeRequest> {
+    let (local, hosted): (Vec<_>, Vec<_>) = items.into_iter().partition(|mr| mr.local);
+    let mut ordered = forge::order_as_stacks(hosted, default_branches);
+    ordered.extend(forge::order_as_stacks(local, default_branches));
+    ordered
+}
+
+/// What to call a change in a sentence: its number, or the name of a local
+/// branch, which has none.
+fn label(merge_request: &MergeRequest) -> String {
+    if merge_request.local {
+        merge_request.source_branch.clone()
+    } else {
+        merge_request.number()
+    }
+}
+
+/// Reads the project's local branches on a thread of its own and sends
+/// them as a [`FetchStage::Local`]. `listed` is what the host lists for the
+/// project; a branch with a change there is left to that change.
+fn scan_local_branches(
+    project: &Project,
+    listed: &[MergeRequest],
+    sender: &mpsc::Sender<FetchResult>,
+) {
+    let on_host: HashSet<String> = listed.iter().map(|mr| mr.source_branch.clone()).collect();
+    let project = project.clone();
+    let sender = sender.clone();
+    thread::spawn(move || {
+        let local = crate::local::branches(&project, &on_host);
+        sender.send((project, Ok(FetchStage::Local(local)))).ok();
+    });
 }
 
 /// `12`, with `· 3 you` when some of the comments are the user's own;
@@ -1094,6 +1235,7 @@ mod tests {
             diff_refs: None,
             draft: depth == 1,
             mine: depth == 1,
+            local: false,
             counted_sha: None,
             details_current: false,
         };
@@ -1129,7 +1271,7 @@ mod tests {
             help_row: 0,
             fetches: None,
             last_opened: Some(LastOpened {
-                web_url: "https://gitlab.com/x/-/merge_requests/1628".into(),
+                id: "https://gitlab.com/x/-/merge_requests/1628".into(),
                 at: "2026-10-19T11:32:00+01:00".into(),
             }),
             launching: None,
@@ -1198,6 +1340,7 @@ mod tests {
                 diff_refs: None,
                 draft: false,
                 mine: false,
+                local: false,
                 counted_sha: None,
                 details_current: false,
             }],
@@ -1242,6 +1385,162 @@ mod tests {
         assert!(text.contains("Editor"), "{text}");
         assert!(text.contains("GitLab") && text.contains("GitHub"), "{text}");
         assert!(text.contains("Cursor"), "{text}");
+    }
+
+    fn picker_of(items: Vec<MergeRequest>) -> Picker {
+        Picker {
+            items,
+            selected: 0,
+            description_scroll: 0,
+            description_max_scroll: std::cell::Cell::new(0),
+            title: "group/project".into(),
+            status: "up to date".into(),
+            pending_fetches: 0,
+            default_branches: HashMap::new(),
+            projects: Vec::new(),
+            role: Role::Reviewer,
+            ide: Ide::Zed,
+            app: PathBuf::from("/Applications/Zed.app"),
+            forge_default: Forge::Gitlab,
+            help_row: 0,
+            fetches: None,
+            last_opened: None,
+            launching: None,
+            show_help: false,
+            started: Instant::now(),
+        }
+    }
+
+    fn hosted(iid: u64, source: &str) -> MergeRequest {
+        MergeRequest {
+            iid,
+            title: format!("change {iid}"),
+            source_branch: source.into(),
+            target_branch: "main".into(),
+            updated_at: "2026-10-19T10:00:00Z".into(),
+            web_url: format!("https://gitlab.com/x/-/merge_requests/{iid}"),
+            repo: PathBuf::from("/r"),
+            ..Default::default()
+        }
+    }
+
+    fn local(branch: &str) -> MergeRequest {
+        MergeRequest {
+            title: branch.into(),
+            description: Some(format!(
+                "`/work/{branch}`\n\n2 commits not in `main`\n\n- feat: one\n- fix: two\n"
+            )),
+            source_branch: branch.into(),
+            target_branch: "main".into(),
+            updated_at: "2026-10-20T10:00:00Z".into(),
+            repo: PathBuf::from("/r"),
+            additions: 40,
+            deletions: 2,
+            mine: true,
+            local: true,
+            ..Default::default()
+        }
+    }
+
+    /// A local branch is listed by its name under `local`, as the user's
+    /// own, and its description starts with where it is, not with a page.
+    #[test]
+    fn a_local_branch_is_drawn_by_name_with_no_number_or_page() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut built_on = local("built-on-7");
+        built_on.target_branch = "theirs".into();
+        built_on.updated_at = "2026-10-18T10:00:00Z".into();
+        let defaults = HashMap::from([(PathBuf::from("/r"), "main".to_string())]);
+        // The branches are given first, and still come second.
+        let mut picker = picker_of(in_sections(
+            vec![built_on, local("my-work"), hosted(7, "theirs")],
+            &defaults,
+        ));
+        picker.selected = 1;
+        picker.last_opened = Some(LastOpened {
+            id: local("my-work").id(),
+            at: "2026-10-19T11:32:00+01:00".into(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(130, 20)).unwrap();
+        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        let text: String = (0..20)
+            .map(|y| {
+                (0..130)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("▶ local ●"), "{text}");
+        assert!(text.contains("my-work"), "{text}");
+        // Each kind has its section, the local branches last, and the
+        // selection is on the first branch, not on its heading.
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {text}"))
+        };
+        assert!(at("│Merge requests") < at("  !7"), "{text}");
+        assert!(at("  !7") < at("│Local branches"), "{text}");
+        assert!(at("│Local branches") < at("▶ local ●"), "{text}");
+        assert!(at("▶ local ●") < at("  local         built-on-7"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        let heading = lines
+            .iter()
+            .position(|line| line.starts_with("│Local branches"))
+            .unwrap();
+        assert_eq!(lines[heading - 1].trim_matches(['│', ' ']), "", "{text}");
+        // A branch built on a change stays with the branches and names it.
+        assert!(text.contains("↑ !7"), "{text}");
+        assert!(text.contains("you"), "{text}");
+        assert!(text.contains("+40 −2"), "{text}");
+        assert!(text.contains("  !7"), "{text}");
+        assert!(text.contains(" local · my-work "), "{text}");
+        assert!(text.contains("│ /work/my-work"), "{text}");
+        assert!(text.contains("• feat: one"), "{text}");
+        assert!(text.contains("● my-work opened 19 Oct"), "{text}");
+        assert!(!text.contains("!0"), "{text}");
+    }
+
+    /// A scan replaces the project's local branches and leaves the host's
+    /// changes alone, a list from the host does the opposite, and a branch
+    /// the host now lists a change for stops being a local one.
+    #[test]
+    fn local_branches_and_the_hosts_list_are_refreshed_apart() {
+        let project = Project {
+            repo: PathBuf::from("/r"),
+            forge: Forge::Gitlab,
+            host: "gitlab.com".into(),
+            path: "group/project".into(),
+            default_branch: "main".into(),
+        };
+        let branches = |picker: &Picker| -> Vec<String> {
+            let mut names: Vec<String> = picker.items.iter().map(label).collect();
+            names.sort();
+            names
+        };
+        let mut picker = picker_of(vec![hosted(1, "a"), local("b"), local("c")]);
+        picker.selected = picker
+            .items
+            .iter()
+            .position(|mr| mr.source_branch == "b")
+            .unwrap();
+        let (sender, receiver) = mpsc::channel();
+        picker.fetches = Some(receiver);
+
+        let send = |stage: FetchStage| sender.send((project.clone(), Ok(stage))).unwrap();
+        send(FetchStage::Local(vec![local("b"), local("d")]));
+        picker.receive();
+        assert_eq!(branches(&picker), ["!1", "b", "d"]);
+        // The selection stays on the same branch, though it has no number.
+        assert_eq!(picker.items[picker.selected].source_branch, "b");
+
+        send(FetchStage::Listed(vec![hosted(1, "a"), hosted(2, "b")]));
+        picker.receive();
+        assert_eq!(branches(&picker), ["!1", "!2", "d"]);
+        // The local branch comes last, in its own section.
+        assert_eq!(label(&picker.items[2]), "d");
     }
 
     #[test]

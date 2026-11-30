@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 import { promises as fs } from "fs";
 import * as path from "path";
 import { randomBytes } from "crypto";
-import { Handoff, OrderedFile } from "./handoff";
+import { Handoff, OrderedFile, changeNumber } from "./handoff";
 import * as gl from "./gitlab";
 import { Draft, RemoteNote, RemoteThread, errorText } from "./gitlab";
 import { ReviewBackend, makeBackend } from "./backend";
@@ -463,12 +463,14 @@ export class ReviewSession implements vscode.Disposable {
   }
 
   private number(): string {
-    const prefix = this.options.handoff.forge === "github" ? "#" : "!";
-    return `${prefix}${this.options.handoff.iid}`;
+    return changeNumber(this.options.handoff);
   }
 
+  /** A local branch has no page to be known by, so its clone and name stand in. */
   private reviewKey(): string {
-    return `changewalk.lastReview:${this.options.handoff.web_url}`;
+    const { handoff, repo } = this.options;
+    const id = handoff.local ? `local:${repo}:${handoff.source_branch}` : handoff.web_url;
+    return `changewalk.lastReview:${id}`;
   }
 
   /** The file's path relative to the clone, with forward slashes, for files on disk. */

@@ -51,6 +51,9 @@ export interface Handoff {
   forge: Forge;
   /** The clone the change belongs to. */
   repo?: string;
+  /** A branch of the user's own with no change on the host yet. It has no
+   *  number and no page: `iid` is 0 and `web_url` is empty. */
+  local?: boolean;
   additions?: number;
   deletions?: number;
   comment_count?: number;
@@ -61,8 +64,12 @@ export interface Handoff {
   review?: ReviewPayload;
 }
 
-/** `!1628` on GitLab, `#1628` on GitHub, as each host writes a number. */
+/** `!1628` on GitLab, `#1628` on GitHub, as each host writes a number.
+ *  A local branch has no number and reads `local`. */
 export function changeNumber(handoff: Handoff): string {
+  if (handoff.local) {
+    return "local";
+  }
   const prefix = handoff.forge === "github" ? "#" : "!";
   return `${prefix}${handoff.iid}`;
 }

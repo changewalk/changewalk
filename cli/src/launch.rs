@@ -2,6 +2,7 @@
 
 use crate::config::Ide;
 use crate::forge::{self, MergeRequest, Project, git};
+use crate::local;
 use anyhow::{Context as _, Result, bail};
 use std::{
     path::{Path, PathBuf},
@@ -16,49 +17,14 @@ use std::{
 /// the launch URL and whether the model key is passed differ, which [`Ide`]
 /// answers.
 pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String> {
-    // The list may be hours old. A parent change merging retargets this one
-    // and deletes the branch it was diffed against, so ask the host for the
-    // change as it is now before checking anything out.
-    let fresh = Project::discover(&merge_request.repo, merge_request.forge)
-        .and_then(|project| forge::fetch_merge_request(&project, merge_request.iid));
-    let (merge_request, mut warning) = match fresh {
-        Ok(fresh) => {
-            let mut fresh = fresh;
-            fresh.depth = merge_request.depth;
-            (fresh, None)
-        }
-        Err(error) => (
-            merge_request.clone(),
-            Some(format!(
-                "using the cached {}: {error:#}",
-                merge_request.forge.noun()
-            )),
-        ),
+    let (merge_request, warning) = if merge_request.local {
+        prepare_local(merge_request)?
+    } else {
+        prepare_hosted(merge_request)?
     };
-    let mut merge_request = merge_request;
-    // A branch already checked out in another worktree, as a tool-managed
-    // workspace of the user's own work is, cannot be checked out again;
-    // the review opens in that worktree instead.
-    if let Some(worktree) = worktree_holding(&merge_request.repo, &merge_request.source_branch) {
-        merge_request.repo = worktree;
-    }
     let merge_request = &merge_request;
-    if let Some(checkout_warning) = check_out(merge_request)? {
-        warning.get_or_insert(checkout_warning);
-    }
-    // An editor that runs no review of its own is given the reading order
-    // and notes too, so it need not call the model.
-    let review = (!ide.runs_review_in_editor())
-        .then(|| crate::warm::review_for_hand_off(merge_request))
-        .flatten();
-    let file = write_merge_request_file(merge_request, review)?;
 
-    let mut query = vec![("repo", merge_request.repo.to_string_lossy().into_owned())];
-    if let Some(base) = review_base(merge_request) {
-        query.push(("base", base));
-    }
-    query.push(("mr", file.to_string_lossy().into_owned()));
-    let url = ide.review_url(&query);
+    let url = ide.review_url(&review_query(ide, merge_request)?);
 
     let mut open = Command::new("open");
     // Zed runs the review itself and so wants the model key. A freshly
@@ -82,17 +48,104 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String
     if !status.success() {
         bail!("could not open {}", app.display());
     }
-    let mut message = format!(
-        "opened {} ({}) in {}",
-        merge_request.number(),
-        merge_request.source_branch,
-        ide.name(),
-    );
+    let mut message = if merge_request.local {
+        format!("opened {} in {}", merge_request.source_branch, ide.name())
+    } else {
+        format!(
+            "opened {} ({}) in {}",
+            merge_request.number(),
+            merge_request.source_branch,
+            ide.name(),
+        )
+    };
     if let Some(warning) = warning {
         message.push_str(" · ");
         message.push_str(&warning);
     }
     Ok(message)
+}
+
+/// What the review URL tells the editor: the clone to open, the base to
+/// diff against when it is not the default branch's merge base, and the
+/// file that holds the change.
+fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<Vec<(&'static str, String)>> {
+    let mut query = vec![("repo", merge_request.repo.to_string_lossy().into_owned())];
+    if let Some(base) = review_base(merge_request) {
+        query.push(("base", base));
+    }
+    // Zed asks the host about the change it is handed, by its number: the
+    // threads, the approvals, the linked issues. A local branch has no
+    // number, so Zed is handed the diff alone. The thin clients ask the
+    // host nothing and show the file as it is.
+    if !(merge_request.local && ide.runs_review_in_editor()) {
+        // An editor that runs no review of its own is given the reading
+        // order and notes too, so it need not call the model.
+        let review = (!ide.runs_review_in_editor())
+            .then(|| crate::warm::review_for_hand_off(merge_request))
+            .flatten();
+        let file = write_merge_request_file(merge_request, review)?;
+        query.push(("mr", file.to_string_lossy().into_owned()));
+    }
+    Ok(query)
+}
+
+/// The change as the host has it now, with its branch checked out, and a
+/// warning when something about that is worth saying.
+fn prepare_hosted(merge_request: &MergeRequest) -> Result<(MergeRequest, Option<String>)> {
+    // The list may be hours old. A parent change merging retargets this one
+    // and deletes the branch it was diffed against, so ask the host for the
+    // change as it is now before checking anything out.
+    let fresh = Project::discover(&merge_request.repo, merge_request.forge)
+        .and_then(|project| forge::fetch_merge_request(&project, merge_request.iid));
+    let (mut merge_request, mut warning) = match fresh {
+        Ok(fresh) => {
+            let mut fresh = fresh;
+            fresh.depth = merge_request.depth;
+            (fresh, None)
+        }
+        Err(error) => (
+            merge_request.clone(),
+            Some(format!(
+                "using the cached {}: {error:#}",
+                merge_request.forge.noun()
+            )),
+        ),
+    };
+    // A branch already checked out in another worktree, as a tool-managed
+    // workspace of the user's own work is, cannot be checked out again;
+    // the review opens in that worktree instead.
+    if let Some(worktree) = worktree_holding(&merge_request.repo, &merge_request.source_branch) {
+        merge_request.repo = worktree;
+    }
+    if let Some(checkout_warning) = check_out(&merge_request)? {
+        warning.get_or_insert(checkout_warning);
+    }
+    Ok((merge_request, warning))
+}
+
+/// A local branch, pointed at the worktree that holds it. The host knows
+/// nothing of it and the branch is the user's work in progress, so nothing
+/// is fetched, checked out, or moved: the editor opens the worktree as it
+/// is.
+fn prepare_local(merge_request: &MergeRequest) -> Result<(MergeRequest, Option<String>)> {
+    let branch = &merge_request.source_branch;
+    let worktree = local::worktree_of(&merge_request.repo, branch)
+        .with_context(|| format!("{branch} is not checked out in a worktree any more"))?;
+    let mut merge_request = merge_request.clone();
+    merge_request.repo = worktree;
+    let uncommitted = git(
+        &merge_request.repo,
+        &["--no-optional-locks", "status", "--porcelain"],
+    )?
+    .lines()
+    .count();
+    let warning = (uncommitted > 0).then(|| {
+        format!(
+            "the diff includes {}",
+            local::counted(uncommitted, "uncommitted file")
+        )
+    });
+    Ok((merge_request, warning))
 }
 
 /// What Zed should diff the branch against, when not simply the default
@@ -107,7 +160,7 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String
 pub fn review_base(merge_request: &MergeRequest) -> Option<String> {
     let repo = &merge_request.repo;
     let target = format!("origin/{}", merge_request.target_branch);
-    let source = format!("origin/{}", merge_request.source_branch);
+    let source = source_ref(merge_request);
     if let Ok(cherry) = git(repo, &["cherry", &target, &source]) {
         // Oldest first; `-` marks a commit the target already has.
         let marks: Vec<(bool, &str)> = cherry
@@ -143,17 +196,32 @@ pub fn review_base(merge_request: &MergeRequest) -> Option<String> {
     )
 }
 
+/// The branch as the review reads it: the host's copy of a change's
+/// branch, but the user's own copy of a local branch, which may not be
+/// pushed.
+pub fn source_ref(merge_request: &MergeRequest) -> String {
+    if merge_request.local {
+        format!("refs/heads/{}", merge_request.source_branch)
+    } else {
+        format!("origin/{}", merge_request.source_branch)
+    }
+}
+
 /// Lines added and removed in the diff Zed will show, counted from the
 /// clone with the same base as the launch uses, so the list agrees with
 /// the review. None when the branches are not fetched yet.
 pub fn local_diff_size(merge_request: &MergeRequest) -> Option<(u64, u64)> {
     let repo = &merge_request.repo;
-    let source = format!("origin/{}", merge_request.source_branch);
+    let source = source_ref(merge_request);
     let range = match review_base(merge_request) {
         Some(base) => format!("{base}..{source}"),
         None => format!("origin/{}...{source}", merge_request.target_branch),
     };
-    let numstat = git(repo, &["diff", "--numstat", &range]).ok()?;
+    count_lines(&git(repo, &["diff", "--numstat", &range]).ok()?)
+}
+
+/// The lines added and removed that `git diff --numstat` printed, summed.
+pub fn count_lines(numstat: &str) -> Option<(u64, u64)> {
     let mut added = 0;
     let mut removed = 0;
     for line in numstat.lines() {
@@ -165,30 +233,16 @@ pub fn local_diff_size(merge_request: &MergeRequest) -> Option<(u64, u64)> {
     Some((added, removed))
 }
 
+/// The other worktree of `repo` that has `branch` checked out, if any.
+pub fn worktree_holding(repo: &Path, branch: &str) -> Option<PathBuf> {
+    let found = local::worktree_of(repo, branch)?;
+    let same = std::fs::canonicalize(&found).ok() == std::fs::canonicalize(repo).ok();
+    (!same).then_some(found)
+}
+
 /// Fetches the branch, and its base for a stacked merge request, in one round
 /// trip, then checks it out or fast-forwards it if it is already local. A
 /// local branch that cannot fast-forward is kept as it is, with a warning.
-/// The other worktree of `repo` that has `branch` checked out, if any.
-pub fn worktree_holding(repo: &Path, branch: &str) -> Option<PathBuf> {
-    let listing = git(repo, &["worktree", "list", "--porcelain"]).ok()?;
-    let wanted = format!("branch refs/heads/{branch}");
-    let mut path: Option<PathBuf> = None;
-    for line in listing.lines() {
-        if let Some(worktree) = line.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(worktree));
-        } else if line == wanted {
-            let found = path.clone()?;
-            let same = std::fs::canonicalize(&found).ok() == std::fs::canonicalize(repo).ok();
-            return if same || !found.is_dir() {
-                None
-            } else {
-                Some(found)
-            };
-        }
-    }
-    None
-}
-
 fn check_out(merge_request: &MergeRequest) -> Result<Option<String>> {
     let repo = &merge_request.repo;
     let source = merge_request.source_branch.as_str();
@@ -276,7 +330,19 @@ fn write_merge_request_file(
 ) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join("changewalk");
     std::fs::create_dir_all(&dir).context("creating the temporary directory")?;
-    let file = dir.join(format!("{}.json", merge_request.iid));
+    // A local branch has no number to name the file by, and its own name
+    // may hold a slash.
+    let name = if merge_request.local {
+        let safe: String = merge_request
+            .source_branch
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        format!("local-{safe}.json")
+    } else {
+        format!("{}.json", merge_request.iid)
+    };
+    let file = dir.join(name);
     let mut value = serde_json::to_value(merge_request)?;
     if let (Some(review), Some(object)) = (review, value.as_object_mut()) {
         object.insert("review".into(), review);
@@ -342,6 +408,7 @@ mod tests {
             diff_refs: None,
             draft: false,
             mine: false,
+            local: false,
             counted_sha: None,
             details_current: false,
         }
@@ -380,6 +447,89 @@ mod tests {
         commit(&repo, "d.txt", "plain\n", "plain");
         sh(&repo, &["push", "-q", "origin", "plain"]);
         assert_eq!(review_base(&merge_request(&repo, "plain", "main")), None);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A local branch opens in the worktree that holds it, as it is: not
+    /// pushed, not checked out again, with its uncommitted work said. Zed
+    /// is handed no change file, since it would ask the host about it.
+    #[test]
+    fn a_local_branch_opens_in_its_worktree_untouched() {
+        let dir = std::env::temp_dir().join(format!("changewalk-local-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        let remote = dir.join("remote.git");
+        fs::create_dir_all(&remote).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let repo = dir.join("clone");
+        let worktree = dir.join("work");
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&dir, &["clone", "-q", remote.to_str().unwrap(), "clone"]);
+        sh(&repo, &["config", "user.email", "t@example.com"]);
+        sh(&repo, &["config", "user.name", "Test"]);
+        sh(&repo, &["checkout", "-q", "-b", "main"]);
+        commit(&repo, "a.txt", "base\n", "base");
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        sh(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/work",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let tip = commit(&worktree, "b.txt", "work\n", "work");
+        fs::write(worktree.join("b.txt"), "work\nmore\n").unwrap();
+
+        let mut local = merge_request(&repo, "feature/work", "main");
+        local.iid = 0;
+        local.local = true;
+        let (prepared, warning) = prepare_local(&local).unwrap();
+        assert_eq!(prepared.repo, worktree);
+        assert_eq!(
+            warning.as_deref(),
+            Some("the diff includes 1 uncommitted file")
+        );
+        // Nothing moved: the main clone is still on main, the branch is
+        // where it was, and the edit is still there.
+        assert_eq!(sh(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+        assert_eq!(sh(&worktree, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(
+            fs::read_to_string(worktree.join("b.txt")).unwrap(),
+            "work\nmore\n"
+        );
+        // The branch was never pushed, and still has a base and a size.
+        assert_eq!(review_base(&prepared), None);
+        assert_eq!(local_diff_size(&prepared), Some((1, 0)));
+
+        let keys = |ide| -> Vec<&str> {
+            review_query(ide, &prepared)
+                .unwrap()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        assert_eq!(keys(Ide::Zed), ["repo"]);
+        assert_eq!(keys(Ide::VsCode), ["repo", "mr"]);
+        let query = review_query(Ide::Cursor, &prepared).unwrap();
+        assert!(query[1].1.ends_with("local-feature-work.json"), "{query:?}");
+        let written: MergeRequest =
+            serde_json::from_str(&fs::read_to_string(&query[1].1).unwrap()).unwrap();
+        assert!(written.local);
+
+        // Once the worktree is gone there is nothing to open.
+        sh(
+            &repo,
+            &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+        );
+        let error = prepare_local(&local).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not checked out"),
+            "{error:#}"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }

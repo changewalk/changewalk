@@ -104,7 +104,7 @@ fn order_target(project: &Project, merge_request: &MergeRequest) -> Option<Order
         merge_request.repo = worktree;
     }
     let repo = merge_request.repo.clone();
-    let source = format!("origin/{}", merge_request.source_branch);
+    let source = launch::source_ref(&merge_request);
     let head_sha = git(&repo, &["rev-parse", &source]).ok()?;
     let base_ref = launch::review_base(&merge_request)
         .unwrap_or_else(|| format!("origin/{}", project.default_branch));

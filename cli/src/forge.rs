@@ -117,7 +117,7 @@ pub struct Author {
     pub username: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct MergeRequest {
     pub iid: u64,
     pub title: String,
@@ -169,6 +169,10 @@ pub struct MergeRequest {
     /// The user opened this change themselves.
     #[serde(default)]
     pub mine: bool,
+    /// A branch of the user's own in a worktree, with no change on the host
+    /// yet. It has no number and no page: `iid` is 0 and `web_url` empty.
+    #[serde(default)]
+    pub local: bool,
     /// The tip of the branch when the local line counts were taken, so
     /// they are only retaken when it moves.
     #[serde(default)]
@@ -186,9 +190,24 @@ impl MergeRequest {
             .map_or("", |author| author.name.as_str())
     }
 
-    /// `!1628` or `#1628`, as the change's own host writes it.
+    /// `!1628` or `#1628`, as the change's own host writes it. A local
+    /// branch has no number and reads `local`.
     pub fn number(&self) -> String {
-        self.forge.number(self.iid)
+        if self.local {
+            "local".to_string()
+        } else {
+            self.forge.number(self.iid)
+        }
+    }
+
+    /// What tells this change from every other in the list: its page on the
+    /// host, or for a local branch its clone and name.
+    pub fn id(&self) -> String {
+        if self.local {
+            format!("local:{}:{}", self.repo.display(), self.source_branch)
+        } else {
+            self.web_url.clone()
+        }
     }
 }
 
@@ -297,7 +316,9 @@ fn reset_cache_at(dir: &Path) -> Result<Option<PathBuf>> {
 /// between runs so the list can point it out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LastOpened {
-    pub web_url: String,
+    /// The change's [`MergeRequest::id`]. Older files call it `web_url`.
+    #[serde(alias = "web_url")]
+    pub id: String,
     /// RFC 3339, local time.
     pub at: String,
 }
@@ -313,7 +334,7 @@ pub fn last_opened() -> Option<LastOpened> {
 
 pub fn remember_opened(merge_request: &MergeRequest) -> LastOpened {
     let opened = LastOpened {
-        web_url: merge_request.web_url.clone(),
+        id: merge_request.id(),
         at: chrono::Local::now().to_rfc3339(),
     };
     if let Some(file) = last_opened_file()
@@ -749,6 +770,7 @@ mod tests {
             diff_refs: None,
             draft: false,
             mine: false,
+            local: false,
             counted_sha: None,
             details_current: false,
         }

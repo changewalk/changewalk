@@ -7,6 +7,7 @@ mod forge;
 mod github;
 mod gitlab;
 mod launch;
+mod local;
 mod onboarding;
 mod picker;
 mod warm;
@@ -27,6 +28,11 @@ use std::{
 /// refreshes the list, `u` and `d` scroll the description, `q` quits.
 /// Stacked changes sit under the one they are stacked on and are diffed
 /// against that branch rather than the default branch.
+///
+/// Branches of your own that are checked out in a worktree and have no
+/// change on the host yet are listed too, in a section of their own, so
+/// you can read your work before you ship it. `CHANGEWALK_LOCAL_DAYS` sets how many
+/// days back a branch counts as worked on (14), and 0 lists none.
 ///
 /// The first run asks which host you review on and which editor to read
 /// reviews in; `--onboard` asks again.
