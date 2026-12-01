@@ -1,7 +1,7 @@
 From 3368bb72118f5680d4952bc8c613361180e894de Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Thu, 5 Nov 2026 15:46:56 +0000
-Subject: [PATCH 03/12] Fold posted threads to chips, add comment editing, a
+Subject: [PATCH 03/13] Fold posted threads to chips, add comment editing, a
  comments menu, streamed notes, cached-order fast path and squash-safe bases
 
 ---

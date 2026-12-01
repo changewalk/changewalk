@@ -1,0 +1,788 @@
+From 83257299697997458422a426b675851938f8ee4c Mon Sep 17 00:00:00 2001
+From: Jack Walters <jackwalterswork@gmail.com>
+Date: Mon, 30 Nov 2026 18:43:41 +0000
+Subject: [PATCH 13/13] git_ui: Ask through the claude command when Zed has no
+ model
+
+The review order, its notes, the draft replies, and the summary each
+needed a provider in Zed with an API key. Someone who signs in to Claude
+Code with a subscription or through their company has no key to give, so
+none of these worked for them.
+
+Each request now goes to a provider when one is signed in, and otherwise
+to the `claude` command in print mode, on the account it is signed in
+with. It runs as a plain model call, with no tools, MCP servers, skills,
+saved session, or thinking, and its reply is streamed as before. The
+requests moved to a module of their own, review_model.
+
+The thread primed for questions opens with the Claude agent when Zed's
+own agent is selected but has no signed-in model, and the Claude agent
+is installed.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ crates/agent_ui/src/agent_panel.rs    |  58 +++-
+ crates/git_ui/src/diff_multibuffer.rs | 179 +++---------
+ crates/git_ui/src/git_ui.rs           |   1 +
+ crates/git_ui/src/review_model.rs     | 380 ++++++++++++++++++++++++++
+ 4 files changed, 471 insertions(+), 147 deletions(-)
+ create mode 100644 crates/git_ui/src/review_model.rs
+
+diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
+index 881babb..d380dc7 100644
+--- a/crates/agent_ui/src/agent_panel.rs
++++ b/crates/agent_ui/src/agent_panel.rs
+@@ -359,6 +359,27 @@ struct SerializedActiveThread {
+     work_dirs: Option<SerializedPathList>,
+ }
+ 
++/// The Claude agent, when `selected` is Zed's own agent but Zed has no
++/// signed-in model for it to answer with, and the Claude agent is installed.
++/// The Claude agent answers on the sign-in of the `claude` command, so it
++/// needs no API key. None means: keep `selected`.
++fn claude_agent_for_want_of_a_model(selected: &Agent, cx: &App) -> Option<Agent> {
++    if *selected != Agent::NativeAgent {
++        return None;
++    }
++    let registry = LanguageModelRegistry::read_global(cx);
++    let has_model = registry.default_model().is_some_and(|model| {
++        registry
++            .provider_for_model(&model)
++            .is_ok_and(|provider| provider.is_authenticated(cx))
++    });
++    let claude_installed =
++        AllAgentServersSettings::get_global(cx).contains_key(agent_servers::CLAUDE_AGENT_ID);
++    (!has_model && claude_installed).then(|| Agent::Custom {
++        id: agent_servers::CLAUDE_AGENT_ID.into(),
++    })
++}
++
+ pub fn init(cx: &mut App) {
+     cx.observe_new(
+         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
+@@ -612,8 +633,9 @@ pub fn init(cx: &mut App) {
+ 
+                     let focus = action.focus;
+                     panel.update(cx, |panel, cx| {
++                        let agent = claude_agent_for_want_of_a_model(&panel.selected_agent(cx), cx);
+                         panel.external_thread(
+-                            None,
++                            agent,
+                             None,
+                             None,
+                             None,
+@@ -7117,6 +7139,40 @@ mod tests {
+         });
+     }
+ 
++    #[gpui::test]
++    fn test_a_primed_thread_goes_to_claude_only_for_want_of_a_model(cx: &mut TestAppContext) {
++        init_test(cx);
++        let claude = Agent::Custom {
++            id: agent_servers::CLAUDE_AGENT_ID.into(),
++        };
++        cx.update(|cx| {
++            // Nothing signed in yet, and no Claude agent to turn to.
++            language_model::init(cx);
++            assert_eq!(
++                claude_agent_for_want_of_a_model(&Agent::NativeAgent, cx),
++                None
++            );
++
++            install_custom_agent(agent_servers::CLAUDE_AGENT_ID, cx);
++            assert_eq!(
++                claude_agent_for_want_of_a_model(&Agent::NativeAgent, cx),
++                Some(claude.clone())
++            );
++            // Another agent the user chose is left alone.
++            let other = Agent::Custom {
++                id: "another-agent".into(),
++            };
++            assert_eq!(claude_agent_for_want_of_a_model(&other, cx), None);
++
++            // With a signed-in model, Zed's own agent answers.
++            language_model::LanguageModelRegistry::test(cx);
++            assert_eq!(
++                claude_agent_for_want_of_a_model(&Agent::NativeAgent, cx),
++                None
++            );
++        });
++    }
++
+     #[test]
+     fn test_is_known_terminal_agent_command() {
+         assert!(is_known_terminal_agent_command("claude"));
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+index 50e4ae4..9e12cc5 100644
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -7,6 +7,7 @@ use crate::{
+         RemoteNote, RemoteThreads, ReviewerStanding, ReviewerState, Upload,
+     },
+     review_cache::{self, LastReview},
++    review_model::{self, ReviewModelKind, ReviewRequest},
+     review_order::{
+         MAX_EXCERPT_BYTES_PER_FILE, NotesStreamParser, ReviewNotes, ReviewOrder, ReviewOrderFile,
+         SummaryComment, ThreadNote, build_general_reply_prompt, build_notes_prompt,
+@@ -35,10 +36,7 @@ use gpui::{
+     Pixels, Render, Resource, SharedString, SharedUri, Subscription, Task, WeakEntity,
+ };
+ use language::{Anchor, Buffer, BufferId, Capability, OffsetRangeExt, Point, ToPoint as _};
+-use language_model::{
+-    CompletionIntent, LanguageModel, LanguageModelProvider, LanguageModelRegistry,
+-    LanguageModelRequest, LanguageModelRequestMessage, Role,
+-};
++use language_model::LanguageModelRegistry;
+ use markdown::{
+     CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownOptions,
+     MarkdownStyle,
+@@ -1884,7 +1882,7 @@ impl DiffMultibuffer {
+         let request = self.model_request(prompt, cx);
+         self._review_action_task = Some(cx.spawn_in(window, async move |this, cx| {
+             let result = match request {
+-                Ok((provider, model, request)) => complete_text(provider, model, request, cx).await,
++                Ok(request) => request.complete(cx).await,
+                 Err(error) => Err(error),
+             };
+             this.update_in(cx, |this, window, cx| {
+@@ -2433,7 +2431,7 @@ impl DiffMultibuffer {
+         let request = self.model_request(prompt, cx);
+         self._review_action_task = Some(cx.spawn_in(window, async move |this, cx| {
+             let result = match request {
+-                Ok((provider, model, request)) => complete_text(provider, model, request, cx).await,
++                Ok(request) => request.complete(cx).await,
+                 Err(error) => Err(error),
+             };
+             this.update_in(cx, |this, window, cx| match result {
+@@ -2655,7 +2653,7 @@ impl DiffMultibuffer {
+         let request = self.model_request(prompt, cx);
+         self._review_action_task = Some(cx.spawn_in(window, async move |this, cx| {
+             let result = match request {
+-                Ok((provider, model, request)) => complete_text(provider, model, request, cx).await,
++                Ok(request) => request.complete(cx).await,
+                 Err(error) => Err(error),
+             };
+             this.update_in(cx, |this, window, cx| match result {
+@@ -2671,23 +2669,8 @@ impl DiffMultibuffer {
+     }
+ 
+     /// A request for `prompt` to the commit message model, with its provider.
+-    fn model_request(
+-        &self,
+-        prompt: String,
+-        cx: &App,
+-    ) -> Result<(
+-        Arc<dyn LanguageModelProvider>,
+-        LanguageModel,
+-        LanguageModelRequest,
+-    )> {
+-        let registry = LanguageModelRegistry::read_global(cx);
+-        let model = registry
+-            .commit_message_model(cx)
+-            .or_else(|| registry.default_fast_model(cx))
+-            .context("no language model is available")?;
+-        let provider = registry.provider_for_model(&model)?;
+-        let request = text_request(prompt, &model, cx);
+-        Ok((provider, model, request))
++    fn model_request(&self, prompt: String, cx: &App) -> Result<ReviewRequest> {
++        ReviewRequest::new(prompt, ReviewModelKind::Thorough, cx)
+     }
+ 
+     /// Whether the file list or the file contents are still being loaded.
+@@ -2753,10 +2736,7 @@ impl DiffMultibuffer {
+                     if this.apply_cached_review_order(window, cx) {
+                         return true;
+                     }
+-                    this.merge_request_settled()
+-                        && LanguageModelRegistry::read_global(cx)
+-                            .commit_message_model(cx)
+-                            .is_some()
++                    this.merge_request_settled() && review_model::is_available(cx)
+                 });
+                 match ready {
+                     Ok(true) => break,
+@@ -2787,33 +2767,6 @@ impl DiffMultibuffer {
+         {
+             return;
+         }
+-        let registry = LanguageModelRegistry::read_global(cx);
+-        // The order only needs a taste of each file, so a fast model does.
+-        let Some(order_model) = registry
+-            .default_fast_model(cx)
+-            .or_else(|| registry.commit_message_model(cx))
+-        else {
+-            self.fail_review_order(
+-                "no language model is available. Add an API key in the agent panel's settings, \
+-                 or sign in, or set `agent.default_model` in your settings"
+-                    .into(),
+-                cx,
+-            );
+-            return;
+-        };
+-        let notes_model = registry
+-            .commit_message_model(cx)
+-            .unwrap_or_else(|| order_model.clone());
+-        let (order_provider, notes_provider) = match (
+-            registry.provider_for_model(&order_model),
+-            registry.provider_for_model(&notes_model),
+-        ) {
+-            (Ok(order_provider), Ok(notes_provider)) => (order_provider, notes_provider),
+-            (Err(error), _) | (_, Err(error)) => {
+-                self.fail_review_order(error.to_string().into(), cx);
+-                return;
+-            }
+-        };
+         let files = self.review_order_files(cx);
+         if files.is_empty() {
+             return;
+@@ -2834,16 +2787,27 @@ impl DiffMultibuffer {
+             .and_then(|header| header.description_text.as_deref())
+             .map(|description| order_from_description(description, &known_paths))
+             .unwrap_or_default();
+-        let order_request = text_request(
++        // The order only needs a taste of each file, so a fast model does.
++        let requests = ReviewRequest::new(
+             build_order_prompt(&files, context.as_deref()),
+-            &order_model,
++            ReviewModelKind::Fast,
+             cx,
+-        );
+-        let notes_request = text_request(
+-            build_notes_prompt(&files, context.as_deref()),
+-            &notes_model,
+-            cx,
+-        );
++        )
++        .and_then(|order_request| {
++            let notes_request = ReviewRequest::new(
++                build_notes_prompt(&files, context.as_deref()),
++                ReviewModelKind::Thorough,
++                cx,
++            )?;
++            Ok((order_request, notes_request))
++        });
++        let (order_request, notes_request) = match requests {
++            Ok(requests) => requests,
++            Err(error) => {
++                self.fail_review_order(format!("{error:#}").into(), cx);
++                return;
++            }
++        };
+ 
+         self.pending_notes.take();
+         self.review_order_state = ReviewOrderState::Suggesting;
+@@ -2851,7 +2815,8 @@ impl DiffMultibuffer {
+         self._review_order_task = Some(cx.spawn_in(window, {
+             let known_paths = known_paths.clone();
+             async move |this, cx| {
+-                let result = complete_text(order_provider, order_model, order_request, cx)
++                let result = order_request
++                    .complete(cx)
+                     .await
+                     .and_then(|text| parse_review_order(&text, &known_paths))
+                     .map(|order| order.with_pinned_first(&pinned));
+@@ -2867,19 +2832,14 @@ impl DiffMultibuffer {
+             // so the first files of the order are annotated while the rest
+             // are still on their way.
+             let mut parser = NotesStreamParser::default();
+-            let result = stream_text(
+-                notes_provider,
+-                notes_model,
+-                notes_request,
+-                cx,
+-                |chunk, cx| {
++            let result = notes_request
++                .stream(cx, |chunk, cx| {
+                     for (path, notes) in parser.push(chunk, &known_paths) {
+                         this.update(cx, |this, cx| this.apply_file_notes(path, notes, cx))
+                             .ok();
+                     }
+-                },
+-            )
+-            .await;
++                })
++                .await;
+             let result = result.and_then(|_| {
+                 if parser.files_seen() == 0 {
+                     Err(anyhow::anyhow!("the reply names no file from this diff"))
+@@ -4699,79 +4659,6 @@ fn nearest_shown_row(
+         .min_by_key(|candidate| candidate.abs_diff(row))
+ }
+ 
+-/// A single user message asking the model for `prompt`.
+-fn text_request(prompt: String, model: &LanguageModel, cx: &App) -> LanguageModelRequest {
+-    LanguageModelRequest {
+-        thread_id: None,
+-        prompt_cache_key: None,
+-        prompt_id: None,
+-        intent: Some(CompletionIntent::UserPrompt),
+-        messages: vec![LanguageModelRequestMessage {
+-            role: Role::User,
+-            content: vec![prompt.into()],
+-            cache: false,
+-            reasoning_details: None,
+-        }],
+-        tools: Vec::new(),
+-        tool_choice: None,
+-        stop: Vec::new(),
+-        temperature: AgentSettings::temperature_for_model(model, cx),
+-        thinking_allowed: false,
+-        thinking_effort: None,
+-        speed: None,
+-        compact_at_tokens: None,
+-        max_output_tokens: None,
+-    }
+-}
+-
+-/// Sends `request` to `model` and hands each chunk of the reply to
+-/// `on_chunk` as it arrives.
+-async fn stream_text(
+-    provider: Arc<dyn LanguageModelProvider>,
+-    model: LanguageModel,
+-    request: LanguageModelRequest,
+-    cx: &mut AsyncWindowContext,
+-    mut on_chunk: impl FnMut(&str, &mut AsyncWindowContext),
+-) -> Result<()> {
+-    if let Some(task) =
+-        cx.update(|_, cx| (!provider.is_authenticated(cx)).then(|| provider.authenticate(cx)))?
+-    {
+-        task.await.log_err();
+-    }
+-    let mut stream = provider
+-        .stream_completion_text(&model, request, cx)
+-        .await
+-        .context("the model request failed")?;
+-    while let Some(chunk) = stream.stream.next().await {
+-        let chunk = chunk.context("the model reply stopped early")?;
+-        on_chunk(&chunk, cx);
+-    }
+-    Ok(())
+-}
+-
+-/// Sends `request` to `model` and collects the whole reply as text.
+-async fn complete_text(
+-    provider: Arc<dyn LanguageModelProvider>,
+-    model: LanguageModel,
+-    request: LanguageModelRequest,
+-    cx: &mut AsyncWindowContext,
+-) -> Result<String> {
+-    if let Some(task) =
+-        cx.update(|_, cx| (!provider.is_authenticated(cx)).then(|| provider.authenticate(cx)))?
+-    {
+-        task.await.log_err();
+-    }
+-    let mut stream = provider
+-        .stream_completion_text(&model, request, cx)
+-        .await
+-        .context("the model request failed")?;
+-    let mut text = String::new();
+-    while let Some(chunk) = stream.stream.next().await {
+-        text.push_str(&chunk.context("the model reply stopped early")?);
+-    }
+-    Ok(text)
+-}
+-
+ const CONFLICT_SORT_PREFIX: u64 = 1;
+ const TRACKED_SORT_PREFIX: u64 = 2;
+ const NEW_SORT_PREFIX: u64 = 3;
+diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
+index cef1c26..8be617e 100644
+--- a/crates/git_ui/src/git_ui.rs
++++ b/crates/git_ui/src/git_ui.rs
+@@ -57,6 +57,7 @@ pub mod project_diff;
+ pub(crate) mod remote_output;
+ pub mod repository_selector;
+ mod review_cache;
++mod review_model;
+ mod review_order;
+ pub mod solo_diff_view;
+ pub mod staged_diff;
+diff --git a/crates/git_ui/src/review_model.rs b/crates/git_ui/src/review_model.rs
+new file mode 100644
+index 0000000..f27fc69
+--- /dev/null
++++ b/crates/git_ui/src/review_model.rs
+@@ -0,0 +1,380 @@
++//! How the review flow reaches a model.
++//!
++//! One of Zed's own providers answers when it is signed in. With none, the
++//! `claude` command (Claude Code) is run instead, on the account it is
++//! signed in with, so a subscription or a company sign-in needs no API key.
++
++use agent_settings::AgentSettings;
++use anyhow::{Context as _, Result, bail};
++use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
++use gpui::{App, AsyncWindowContext, FutureExt as _};
++use language_model::{
++    CompletionIntent, LanguageModel, LanguageModelProvider, LanguageModelRegistry,
++    LanguageModelRequest, LanguageModelRequestMessage, Role,
++};
++use serde::Deserialize;
++use std::{path::PathBuf, sync::Arc, time::Duration};
++use util::{
++    ResultExt as _,
++    command::{Stdio, new_command},
++};
++
++const NO_MODEL: &str = "no language model is available. Add an API key in the agent panel's \
++     settings, or sign in, or install the `claude` command and sign in to it";
++
++/// How long `claude` may write nothing before the request is given up.
++const CLAUDE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
++
++/// What a request needs most from its model.
++#[derive(Clone, Copy)]
++pub(crate) enum ReviewModelKind {
++    /// A quick answer from a taste of each file: the reading order.
++    Fast,
++    /// A careful answer: notes, draft replies, and summaries.
++    Thorough,
++}
++
++impl ReviewModelKind {
++    /// The model `claude` is asked for, by the alias it keeps up to date.
++    fn claude_model(self) -> &'static str {
++        match self {
++            Self::Fast => "haiku",
++            Self::Thorough => "sonnet",
++        }
++    }
++}
++
++/// One prompt on its way to a model, with each way it can get there.
++pub(crate) struct ReviewRequest {
++    prompt: String,
++    provider: Option<(
++        Arc<dyn LanguageModelProvider>,
++        LanguageModel,
++        LanguageModelRequest,
++    )>,
++    claude: Option<(PathBuf, &'static str)>,
++}
++
++impl ReviewRequest {
++    /// A request for `prompt`. Fails when Zed has no model and there is no
++    /// `claude` command either.
++    pub(crate) fn new(prompt: String, kind: ReviewModelKind, cx: &App) -> Result<Self> {
++        let registry = LanguageModelRegistry::read_global(cx);
++        let model = match kind {
++            ReviewModelKind::Fast => registry
++                .default_fast_model(cx)
++                .or_else(|| registry.commit_message_model(cx)),
++            ReviewModelKind::Thorough => registry
++                .commit_message_model(cx)
++                .or_else(|| registry.default_fast_model(cx)),
++        };
++        let provider = model.map(|model| {
++            registry.provider_for_model(&model).map(|provider| {
++                let request = text_request(prompt.clone(), &model, cx);
++                (provider, model, request)
++            })
++        });
++        let claude = claude_command().map(|command| (command, kind.claude_model()));
++        match (provider, claude) {
++            (Some(Err(error)), None) => Err(error.into()),
++            (None, None) => bail!(NO_MODEL),
++            (provider, claude) => Ok(Self {
++                prompt,
++                provider: provider.and_then(Result::ok),
++                claude,
++            }),
++        }
++    }
++
++    /// Sends the request and hands each piece of the reply to `on_chunk` as
++    /// it arrives.
++    pub(crate) async fn stream(
++        self,
++        cx: &mut AsyncWindowContext,
++        mut on_chunk: impl FnMut(&str, &mut AsyncWindowContext),
++    ) -> Result<()> {
++        let Self {
++            prompt,
++            provider,
++            claude,
++        } = self;
++        if let Some((provider, model, request)) = provider {
++            if let Some(task) = cx.update(|_, cx| {
++                (!provider.is_authenticated(cx)).then(|| provider.authenticate(cx))
++            })? {
++                task.await.log_err();
++            }
++            // A provider that is not signed in gives way to `claude`. With
++            // no `claude` it is asked all the same, so that its own error
++            // says what is missing.
++            let signed_in = cx.update(|_, cx| provider.is_authenticated(cx))?;
++            if signed_in || claude.is_none() {
++                let mut stream = provider
++                    .stream_completion_text(&model, request, cx)
++                    .await
++                    .context("the model request failed")?;
++                while let Some(chunk) = stream.stream.next().await {
++                    let chunk = chunk.context("the model reply stopped early")?;
++                    on_chunk(&chunk, cx);
++                }
++                return Ok(());
++            }
++        }
++        let (command, model) = claude.context(NO_MODEL)?;
++        stream_from_claude(command, model, prompt, cx, on_chunk).await
++    }
++
++    /// Sends the request and collects the whole reply as text.
++    pub(crate) async fn complete(self, cx: &mut AsyncWindowContext) -> Result<String> {
++        let mut text = String::new();
++        self.stream(cx, |chunk, _| text.push_str(chunk)).await?;
++        Ok(text)
++    }
++}
++
++/// Whether a request could be sent now: Zed has a model, or there is a
++/// `claude` command.
++pub(crate) fn is_available(cx: &App) -> bool {
++    LanguageModelRegistry::read_global(cx)
++        .commit_message_model(cx)
++        .is_some()
++        || claude_command().is_some()
++}
++
++/// The `claude` command: the first on the PATH, else where its installer
++/// puts it. Zed takes its PATH from the login shell, so this is the one a
++/// terminal runs. Tests never find one, so that none asks a real model.
++fn claude_command() -> Option<PathBuf> {
++    if cfg!(any(test, feature = "test-support")) {
++        return None;
++    }
++    find_claude_command()
++}
++
++fn find_claude_command() -> Option<PathBuf> {
++    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
++    let home = paths::home_dir();
++    let on_path = std::env::var_os("PATH")
++        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
++        .unwrap_or_default();
++    on_path
++        .into_iter()
++        .chain([home.join(".local/bin"), home.join(".claude/local")])
++        .map(|dir| dir.join(&name))
++        .find(|candidate| candidate.is_file())
++}
++
++/// A single user message asking the model for `prompt`.
++fn text_request(prompt: String, model: &LanguageModel, cx: &App) -> LanguageModelRequest {
++    LanguageModelRequest {
++        thread_id: None,
++        prompt_cache_key: None,
++        prompt_id: None,
++        intent: Some(CompletionIntent::UserPrompt),
++        messages: vec![LanguageModelRequestMessage {
++            role: Role::User,
++            content: vec![prompt.into()],
++            cache: false,
++            reasoning_details: None,
++        }],
++        tools: Vec::new(),
++        tool_choice: None,
++        stop: Vec::new(),
++        temperature: AgentSettings::temperature_for_model(model, cx),
++        thinking_allowed: false,
++        thinking_effort: None,
++        speed: None,
++        compact_at_tokens: None,
++        max_output_tokens: None,
++    }
++}
++
++/// Runs `claude` in print mode on `prompt` and hands on the text as it is
++/// written. It runs as a plain model call: no tools, no MCP servers, no
++/// skills, no saved session, and no thinking, in a directory with no
++/// project instructions.
++async fn stream_from_claude(
++    command: PathBuf,
++    model: &str,
++    prompt: String,
++    cx: &mut AsyncWindowContext,
++    mut on_chunk: impl FnMut(&str, &mut AsyncWindowContext),
++) -> Result<()> {
++    let mut child = new_command(&command)
++        .args(["--print", "--model", model])
++        .args(["--output-format", "stream-json", "--verbose"])
++        .arg("--include-partial-messages")
++        .args(["--tools", "", "--strict-mcp-config"])
++        .args(["--disable-slash-commands", "--no-session-persistence"])
++        .args([
++            "--system-prompt",
++            "Reply with what the message asks for and nothing else.",
++        ])
++        .env("MAX_THINKING_TOKENS", "0")
++        .current_dir(std::env::temp_dir())
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::null())
++        .kill_on_drop(true)
++        .spawn()
++        .with_context(|| format!("could not run `{}`", command.display()))?;
++    let mut stdin = child.stdin.take().context("`claude` takes no input")?;
++    let stdout = child.stdout.take().context("`claude` gives no output")?;
++    stdin.write_all(prompt.as_bytes()).await?;
++    stdin.close().await?;
++    drop(stdin);
++
++    let executor = cx.background_executor().clone();
++    let mut lines = BufReader::new(stdout).lines();
++    loop {
++        let line = lines
++            .next()
++            .with_timeout(CLAUDE_IDLE_TIMEOUT, &executor)
++            .await
++            .ok()
++            .context("`claude` stopped answering")?;
++        let Some(line) = line else {
++            bail!("`claude` gave no reply; run it in a terminal to check that it is signed in");
++        };
++        match claude_output(&line.context("reading from `claude`")?)? {
++            ClaudeOutput::Text(text) => on_chunk(&text, cx),
++            ClaudeOutput::Finished => return Ok(()),
++            ClaudeOutput::Other => {}
++        }
++    }
++}
++
++/// What one line of `claude`'s stream says.
++#[derive(Debug, PartialEq)]
++enum ClaudeOutput {
++    /// The next piece of the reply.
++    Text(String),
++    /// The reply is complete.
++    Finished,
++    /// Housekeeping that carries no text.
++    Other,
++}
++
++/// Reads one line of `claude --output-format stream-json`. An error the
++/// command reports, or a reply cut short, is an error here.
++fn claude_output(line: &str) -> Result<ClaudeOutput> {
++    #[derive(Deserialize)]
++    #[serde(tag = "type", rename_all = "snake_case")]
++    enum Line {
++        StreamEvent {
++            event: Event,
++        },
++        Result {
++            #[serde(default)]
++            is_error: bool,
++            #[serde(default)]
++            result: String,
++            #[serde(default)]
++            stop_reason: Option<String>,
++        },
++        #[serde(other)]
++        Other,
++    }
++    #[derive(Deserialize)]
++    struct Event {
++        #[serde(default)]
++        delta: Option<Delta>,
++    }
++    #[derive(Deserialize)]
++    struct Delta {
++        #[serde(default)]
++        text: Option<String>,
++    }
++
++    // A line that is not JSON is noise from a hook or a wrapper script.
++    let Ok(line) = serde_json::from_str::<Line>(line) else {
++        return Ok(ClaudeOutput::Other);
++    };
++    Ok(match line {
++        Line::StreamEvent { event } => match event.delta.and_then(|delta| delta.text) {
++            Some(text) => ClaudeOutput::Text(text),
++            None => ClaudeOutput::Other,
++        },
++        Line::Result {
++            is_error: true,
++            result,
++            ..
++        } => {
++            let message: String = result.chars().take(300).collect();
++            bail!("`claude` reported an error: {message}")
++        }
++        Line::Result { stop_reason, .. } => {
++            if stop_reason.as_deref() == Some("max_tokens") {
++                bail!("the model ran out of tokens before it finished");
++            }
++            ClaudeOutput::Finished
++        }
++        Line::Other => ClaudeOutput::Other,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Asks the real `claude` command for a reply, on the account it is
++    /// signed in with. Run it by hand:
++    ///
++    /// ```sh
++    /// cargo test -p git_ui -- --ignored live_claude
++    /// ```
++    #[gpui::test]
++    #[ignore = "asks a model; needs the `claude` command, signed in"]
++    async fn live_claude_command_streams_its_reply(cx: &mut gpui::TestAppContext) {
++        cx.executor().allow_parking();
++        let command = find_claude_command().expect("there is a `claude` command");
++        let cx = cx.add_empty_window();
++        let mut cx = cx.update(|window, cx| window.to_async(cx));
++        let prompt = "Count from 1 to 40, one number on each line.".to_string();
++        let mut chunks = Vec::new();
++        stream_from_claude(command, "haiku", prompt, &mut cx, |chunk, _| {
++            chunks.push(chunk.to_string())
++        })
++        .await
++        .unwrap();
++        let reply = chunks.concat();
++        assert!(reply.contains("39\n40"), "{reply}");
++        assert!(chunks.len() > 1, "the reply came in one piece: {reply}");
++    }
++
++    #[test]
++    fn test_a_claude_stream_gives_its_text_then_its_end() {
++        let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"[{\"path\""}}}"#;
++        assert_eq!(
++            claude_output(delta).unwrap(),
++            ClaudeOutput::Text("[{\"path\"".into())
++        );
++        let finished = r#"{"type":"result","subtype":"success","is_error":false,"result":"[]","stop_reason":"end_turn"}"#;
++        assert_eq!(claude_output(finished).unwrap(), ClaudeOutput::Finished);
++    }
++
++    #[test]
++    fn test_claude_housekeeping_lines_carry_no_text() {
++        for line in [
++            r#"{"type":"system","subtype":"init","model":"claude-haiku-5-5"}"#,
++            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
++            r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}"#,
++            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#,
++            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"whole"}]}}"#,
++            "a line a hook wrote",
++        ] {
++            assert_eq!(claude_output(line).unwrap(), ClaudeOutput::Other, "{line}");
++        }
++    }
++
++    #[test]
++    fn test_a_claude_error_or_a_cut_reply_is_an_error() {
++        let failed =
++            r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#;
++        let error = claude_output(failed).unwrap_err().to_string();
++        assert!(error.contains("Not logged in"), "{error}");
++
++        let cut = r#"{"type":"result","is_error":false,"result":"[","stop_reason":"max_tokens"}"#;
++        assert!(claude_output(cut).is_err());
++    }
++}
+-- 
+2.54.0 (Apple Git-157)
+

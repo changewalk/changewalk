@@ -1,7 +1,7 @@
 From 9d03d2ceb7ed21c3de88c1f56c04b3fca49bea23 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 16:50:56 +0000
-Subject: [PATCH 07/12] git_ui: Show and start threads on the merge request
+Subject: [PATCH 07/13] git_ui: Show and start threads on the merge request
  itself
 
 A thread with no position on the diff was dropped when the threads were

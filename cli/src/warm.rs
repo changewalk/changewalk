@@ -15,8 +15,10 @@ use sha1::{Digest as _, Sha1};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
-    time::Duration,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const ORDER_EXCERPT_BYTES_PER_FILE: usize = 800;
@@ -30,6 +32,40 @@ const MAX_NOTES_PER_FILE: usize = 3;
 /// `CHANGEWALK_ORDER_MODEL` and `CHANGEWALK_NOTES_MODEL`.
 const DEFAULT_ORDER_MODEL: &str = "claude-haiku-5-5";
 const DEFAULT_NOTES_MODEL: &str = "claude-sonnet-5-5";
+
+/// How long one model reply may take.
+const ASK_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How the model is reached.
+enum ModelAccess {
+    /// The Anthropic API, billed to this key.
+    ApiKey(String),
+    /// The `claude` command (Claude Code) at this path, billed to the
+    /// account it is signed in with. It needs no key.
+    ClaudeCli(PathBuf),
+}
+
+impl ModelAccess {
+    /// The key when `ANTHROPIC_API_KEY` is set, else the `claude` command
+    /// when it is on the PATH. The key comes first because `claude` itself
+    /// puts it first.
+    fn find() -> Option<Self> {
+        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
+            && !api_key.is_empty()
+        {
+            return Some(Self::ApiKey(api_key));
+        }
+        claude_on_path().map(Self::ClaudeCli)
+    }
+}
+
+/// The `claude` command, when the PATH has one.
+fn claude_on_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("claude"))
+        .find(|candidate| candidate.is_file())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Note {
@@ -68,21 +104,22 @@ fn cache_file(work_dir: &Path, base_ref: &str, head_sha: &str) -> Option<PathBuf
 
 /// Writes an order for each of the first `limit` merge requests that are
 /// not the user's own and have none cached. Quiet by design: warming is a
-/// nicety, so neither success nor failure is worth a status line. Without
-/// `ANTHROPIC_API_KEY` it does nothing.
+/// nicety, so neither success nor failure is worth a status line. With no
+/// way to reach a model it does nothing.
 pub fn warm_order_cache(project: &Project, merge_requests: &[MergeRequest], limit: usize) {
-    let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") else {
+    let Some(access) = ModelAccess::find() else {
         return;
     };
     for merge_request in merge_requests.iter().filter(|mr| !mr.mine).take(limit) {
-        warm_one(project, merge_request, &api_key).ok();
+        warm_one(project, merge_request, &access).ok();
     }
 }
 
 /// Warms one merge request by iid, for `changewalk --warm`.
 pub fn warm_by_iid(project: &Project, merge_request: &MergeRequest) -> Result<bool> {
-    let api_key = std::env::var("ANTHROPIC_API_KEY").context("ANTHROPIC_API_KEY is not set")?;
-    warm_one(project, merge_request, &api_key)
+    let access = ModelAccess::find()
+        .context("no model: set ANTHROPIC_API_KEY, or install and sign in to `claude`")?;
+    warm_one(project, merge_request, &access)
 }
 
 /// Where a change's order lives: the clone it is read in, the base it is
@@ -119,11 +156,11 @@ fn order_target(project: &Project, merge_request: &MergeRequest) -> Option<Order
 
 /// The reading order and notes for an editor that runs no review of its
 /// own, as the hand-off's `review` field: the cached order, made now when
-/// the model key is set and there is none yet. None when there is no order.
+/// a model can be reached and there is none yet. None when there is no order.
 pub fn review_for_hand_off(merge_request: &MergeRequest) -> Option<serde_json::Value> {
     let project = Project::discover(&merge_request.repo, merge_request.forge).ok()?;
-    if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
-        warm_one(&project, merge_request, &api_key).ok();
+    if let Some(access) = ModelAccess::find() {
+        warm_one(&project, merge_request, &access).ok();
     }
     let target = order_target(&project, merge_request)?;
     let text = std::fs::read_to_string(&target.file).ok()?;
@@ -133,7 +170,7 @@ pub fn review_for_hand_off(merge_request: &MergeRequest) -> Option<serde_json::V
 
 /// True when an order was written; false when one was already there or
 /// the branch is not fetched.
-fn warm_one(project: &Project, merge_request: &MergeRequest, api_key: &str) -> Result<bool> {
+fn warm_one(project: &Project, merge_request: &MergeRequest, access: &ModelAccess) -> Result<bool> {
     let Some(OrderTarget {
         repo,
         base_ref,
@@ -164,7 +201,7 @@ fn warm_one(project: &Project, merge_request: &MergeRequest, api_key: &str) -> R
     let notes_model =
         std::env::var("CHANGEWALK_NOTES_MODEL").unwrap_or_else(|_| DEFAULT_NOTES_MODEL.into());
     let order_reply = ask(
-        api_key,
+        access,
         &order_model,
         &build_prompt(
             include_str!("review_order_prompt.txt"),
@@ -189,7 +226,7 @@ fn warm_one(project: &Project, merge_request: &MergeRequest, api_key: &str) -> R
     entries = with_pinned_first(entries, &pinned);
 
     let notes_reply = ask(
-        api_key,
+        access,
         &notes_model,
         &build_prompt(
             include_str!("review_notes_prompt.txt"),
@@ -348,11 +385,90 @@ fn truncate_to_lines(text: &str, max_bytes: usize) -> &str {
     text[..cut].trim_end()
 }
 
+/// One question to the model, returning the text of its reply.
+fn ask(access: &ModelAccess, model: &str, prompt: &str) -> Result<String> {
+    match access {
+        ModelAccess::ApiKey(api_key) => ask_api(api_key, model, prompt),
+        ModelAccess::ClaudeCli(claude) => ask_claude_cli(claude, model, prompt),
+    }
+}
+
+/// One run of `claude` in print mode, returning the text. It runs as a
+/// plain model call: no tools, no MCP servers, no skills, no saved
+/// session, and no thinking, in a directory with no project instructions.
+fn ask_claude_cli(claude: &Path, model: &str, prompt: &str) -> Result<String> {
+    let mut child = Command::new(claude)
+        .args(["--print", "--model", model, "--output-format", "json"])
+        .args(["--tools", "", "--strict-mcp-config"])
+        .args(["--disable-slash-commands", "--no-session-persistence"])
+        .args([
+            "--system-prompt",
+            "Reply with what the message asks for and nothing else.",
+        ])
+        .env("MAX_THINKING_TOKENS", "0")
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("running {}", claude.display()))?;
+
+    // Feed and drain the pipes on threads, so that neither side can block
+    // the other and the wait below can time out.
+    let mut stdin = child.stdin.take().context("claude has no stdin")?;
+    let mut stdout = child.stdout.take().context("claude has no stdout")?;
+    let prompt = prompt.to_owned();
+    std::thread::spawn(move || stdin.write_all(prompt.as_bytes()).ok());
+    let reader = std::thread::spawn(move || {
+        let mut reply = String::new();
+        stdout.read_to_string(&mut reply).ok();
+        reply
+    });
+
+    let deadline = Instant::now() + ASK_TIMEOUT;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill().ok();
+            child.wait().ok();
+            bail!("asking {model} through claude: no reply in time");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let reply = reader.join().unwrap_or_default();
+    text_of_claude_reply(&reply).with_context(|| format!("asking {model} through claude"))
+}
+
+/// The text in the JSON that `claude --print --output-format json` writes.
+fn text_of_claude_reply(reply: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default)]
+        result: String,
+        #[serde(default)]
+        is_error: bool,
+        #[serde(default)]
+        stop_reason: Option<String>,
+    }
+    let reply: Reply =
+        serde_json::from_str(reply.trim()).context("the reply is not the expected JSON")?;
+    if reply.is_error {
+        let message: String = reply.result.chars().take(300).collect();
+        bail!("claude reported an error: {message}");
+    }
+    if reply.stop_reason.as_deref() == Some("max_tokens") {
+        bail!("the model ran out of tokens before finishing the list");
+    }
+    if reply.result.trim().is_empty() {
+        bail!("the model replied with no text");
+    }
+    Ok(reply.result)
+}
+
 /// One round trip to the Anthropic messages API, returning the text.
 /// Thinking is turned off, since the replies are JSON lists and thinking
 /// spends the token budget; models differ in how it is turned off, so the
 /// other form is tried when the first is refused.
-fn ask(api_key: &str, model: &str, prompt: &str) -> Result<String> {
+fn ask_api(api_key: &str, model: &str, prompt: &str) -> Result<String> {
     match ask_with_thinking(api_key, model, prompt, "disabled") {
         Err(error) if error.to_string().contains("between_tools") => {
             ask_with_thinking(api_key, model, prompt, "between_tools")
@@ -375,7 +491,7 @@ fn ask_with_thinking(api_key: &str, model: &str, prompt: &str, thinking: &str) -
         text: String,
     }
     let reply: Reply = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(180))
+        .timeout(ASK_TIMEOUT)
         .build()
         .post("https://api.anthropic.com/v1/messages")
         .set("x-api-key", api_key)
@@ -679,6 +795,37 @@ fn clean_reason(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_a_claude_reply_gives_its_text_or_its_error() {
+        let good = r#"{"type":"result","is_error":false,"result":"[]","stop_reason":"end_turn"}"#;
+        assert_eq!(text_of_claude_reply(good).unwrap(), "[]");
+
+        let failed = r#"{"type":"result","is_error":true,"result":"Not logged in"}"#;
+        let error = text_of_claude_reply(failed).unwrap_err().to_string();
+        assert!(error.contains("Not logged in"), "{error}");
+
+        let cut_short = r#"{"is_error":false,"result":"[","stop_reason":"max_tokens"}"#;
+        assert!(text_of_claude_reply(cut_short).is_err());
+        assert!(text_of_claude_reply(r#"{"is_error":false,"result":" "}"#).is_err());
+        assert!(text_of_claude_reply("not json").is_err());
+    }
+
+    /// Asks the `claude` command for a real reply, on the account it is
+    /// signed in with. Run it by hand:
+    ///
+    /// ```sh
+    /// cargo test -- --ignored live_claude
+    /// ```
+    #[test]
+    #[ignore = "asks a model; needs `claude` on the PATH, signed in"]
+    fn live_claude_command_answers_with_a_list_that_parses() {
+        let claude = claude_on_path().expect("claude is on the PATH");
+        let prompt = r#"Reply with this JSON list: [{"path": "a.rs", "reason": "first"}]"#;
+        let reply = ask_claude_cli(&claude, DEFAULT_ORDER_MODEL, prompt).unwrap();
+        let entries = parse_entries(&reply, &["a.rs".to_string()]).unwrap();
+        assert_eq!(entries.len(), 1, "{reply}");
+    }
 
     #[test]
     fn truncation_never_splits_a_character() {

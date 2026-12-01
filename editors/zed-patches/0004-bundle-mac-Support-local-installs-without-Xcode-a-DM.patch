@@ -1,7 +1,7 @@
 From 96d3c984f8b7a94f204b1b84897dd15503f3ca31 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Fri, 6 Nov 2026 11:21:55 +0000
-Subject: [PATCH 04/12] bundle-mac: Support local installs without Xcode, a
+Subject: [PATCH 04/13] bundle-mac: Support local installs without Xcode, a
  DMG, or admin rights
 
 Compile shaders at launch when the metal compiler is missing, skip DMG

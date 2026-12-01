@@ -1,7 +1,7 @@
 From 72ce2aeca3ed80541503cd42525b05535f14ca7a Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 16:43:58 +0000
-Subject: [PATCH 12/12] markdown: Shrink a picture to its column in a table
+Subject: [PATCH 12/13] markdown: Shrink a picture to its column in a table
  that fits its container
 
 A table told to fit its container gives each column a share of the

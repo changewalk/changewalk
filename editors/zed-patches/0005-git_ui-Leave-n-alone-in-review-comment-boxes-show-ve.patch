@@ -1,7 +1,7 @@
 From fc9a6800d6a7e81cd6f631f25383842ce191c73a Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 17:50:38 +0000
-Subject: [PATCH 05/12] git_ui: Leave n alone in review comment boxes, show
+Subject: [PATCH 05/13] git_ui: Leave n alone in review comment boxes, show
  verdicts as they happen
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

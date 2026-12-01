@@ -1,7 +1,7 @@
 From 08d6d59bf239fcb9370f49a4beded3f4ed5c7b3d Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 15:55:56 +0000
-Subject: [PATCH 11/12] git_ui: Draw the pictures in a merge request's
+Subject: [PATCH 11/13] git_ui: Draw the pictures in a merge request's
  description
 
 A description's pictures showed only as their link text. GitLab writes a

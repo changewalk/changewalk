@@ -1,7 +1,7 @@
 From 73bbf2481ad4225e40af158e29ca8e4bbe20a5ef Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 18:38:16 +0000
-Subject: [PATCH 06/12] git_ui: Place review comments on the merge request's
+Subject: [PATCH 06/13] git_ui: Place review comments on the merge request's
  own diff before posting
 
 GitLab takes a comment only on a line of its diff between base_sha and
