@@ -30,7 +30,7 @@ const MAX_NOTES_PER_FILE: usize = 3;
 
 /// The models the fork's defaults amount to; override with
 /// `CHANGEWALK_ORDER_MODEL` and `CHANGEWALK_NOTES_MODEL`.
-const DEFAULT_ORDER_MODEL: &str = "claude-haiku-5-5";
+const DEFAULT_ORDER_MODEL: &str = "claude-sonnet-5-5";
 const DEFAULT_NOTES_MODEL: &str = "claude-sonnet-5-5";
 
 /// How long one model reply may take.

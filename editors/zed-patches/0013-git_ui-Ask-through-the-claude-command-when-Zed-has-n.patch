@@ -1,4 +1,4 @@
-From 83257299697997458422a426b675851938f8ee4c Mon Sep 17 00:00:00 2001
+From 93b3824af47a92ba79c5e404a2285b85e7d56976 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 30 Nov 2026 18:43:41 +0000
 Subject: [PATCH 13/13] git_ui: Ask through the claude command when Zed has no
@@ -15,17 +15,22 @@ with. It runs as a plain model call, with no tools, MCP servers, skills,
 saved session, or thinking, and its reply is streamed as before. The
 requests moved to a module of their own, review_model.
 
+Every request asks for one model: the commit message model of the
+provider, or Sonnet through `claude`. The reading order had a smaller
+model of its own, which saved a second or two and put helper files
+after the files that call them.
+
 The thread primed for questions opens with the Claude agent when Zed's
 own agent is selected but has no signed-in model, and the Claude agent
 is installed.
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- crates/agent_ui/src/agent_panel.rs    |  58 +++-
- crates/git_ui/src/diff_multibuffer.rs | 179 +++---------
+ crates/agent_ui/src/agent_panel.rs    |  58 ++++-
+ crates/git_ui/src/diff_multibuffer.rs | 175 ++-----------
  crates/git_ui/src/git_ui.rs           |   1 +
- crates/git_ui/src/review_model.rs     | 380 ++++++++++++++++++++++++++
- 4 files changed, 471 insertions(+), 147 deletions(-)
+ crates/git_ui/src/review_model.rs     | 361 ++++++++++++++++++++++++++
+ 4 files changed, 446 insertions(+), 149 deletions(-)
  create mode 100644 crates/git_ui/src/review_model.rs
 
 diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
@@ -113,14 +118,14 @@ index 881babb..d380dc7 100644
      fn test_is_known_terminal_agent_command() {
          assert!(is_known_terminal_agent_command("claude"));
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 50e4ae4..9e12cc5 100644
+index 50e4ae4..151f05d 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -7,6 +7,7 @@ use crate::{
          RemoteNote, RemoteThreads, ReviewerStanding, ReviewerState, Upload,
      },
      review_cache::{self, LastReview},
-+    review_model::{self, ReviewModelKind, ReviewRequest},
++    review_model::{self, ReviewRequest},
      review_order::{
          MAX_EXCERPT_BYTES_PER_FILE, NotesStreamParser, ReviewNotes, ReviewOrder, ReviewOrderFile,
          SummaryComment, ThreadNote, build_general_reply_prompt, build_notes_prompt,
@@ -185,7 +190,7 @@ index 50e4ae4..9e12cc5 100644
 -        let request = text_request(prompt, &model, cx);
 -        Ok((provider, model, request))
 +    fn model_request(&self, prompt: String, cx: &App) -> Result<ReviewRequest> {
-+        ReviewRequest::new(prompt, ReviewModelKind::Thorough, cx)
++        ReviewRequest::new(prompt, cx)
      }
  
      /// Whether the file list or the file contents are still being loaded.
@@ -235,32 +240,26 @@ index 50e4ae4..9e12cc5 100644
          let files = self.review_order_files(cx);
          if files.is_empty() {
              return;
-@@ -2834,16 +2787,27 @@ impl DiffMultibuffer {
+@@ -2834,16 +2787,19 @@ impl DiffMultibuffer {
              .and_then(|header| header.description_text.as_deref())
              .map(|description| order_from_description(description, &known_paths))
              .unwrap_or_default();
 -        let order_request = text_request(
-+        // The order only needs a taste of each file, so a fast model does.
-+        let requests = ReviewRequest::new(
-             build_order_prompt(&files, context.as_deref()),
+-            build_order_prompt(&files, context.as_deref()),
 -            &order_model,
-+            ReviewModelKind::Fast,
-             cx,
+-            cx,
 -        );
 -        let notes_request = text_request(
 -            build_notes_prompt(&files, context.as_deref()),
 -            &notes_model,
 -            cx,
 -        );
-+        )
-+        .and_then(|order_request| {
-+            let notes_request = ReviewRequest::new(
-+                build_notes_prompt(&files, context.as_deref()),
-+                ReviewModelKind::Thorough,
-+                cx,
-+            )?;
-+            Ok((order_request, notes_request))
-+        });
++        let requests = ReviewRequest::new(build_order_prompt(&files, context.as_deref()), cx)
++            .and_then(|order_request| {
++                let notes_request =
++                    ReviewRequest::new(build_notes_prompt(&files, context.as_deref()), cx)?;
++                Ok((order_request, notes_request))
++            });
 +        let (order_request, notes_request) = match requests {
 +            Ok(requests) => requests,
 +            Err(error) => {
@@ -271,7 +270,7 @@ index 50e4ae4..9e12cc5 100644
  
          self.pending_notes.take();
          self.review_order_state = ReviewOrderState::Suggesting;
-@@ -2851,7 +2815,8 @@ impl DiffMultibuffer {
+@@ -2851,7 +2807,8 @@ impl DiffMultibuffer {
          self._review_order_task = Some(cx.spawn_in(window, {
              let known_paths = known_paths.clone();
              async move |this, cx| {
@@ -281,7 +280,7 @@ index 50e4ae4..9e12cc5 100644
                      .await
                      .and_then(|text| parse_review_order(&text, &known_paths))
                      .map(|order| order.with_pinned_first(&pinned));
-@@ -2867,19 +2832,14 @@ impl DiffMultibuffer {
+@@ -2867,19 +2824,14 @@ impl DiffMultibuffer {
              // so the first files of the order are annotated while the rest
              // are still on their way.
              let mut parser = NotesStreamParser::default();
@@ -305,7 +304,7 @@ index 50e4ae4..9e12cc5 100644
              let result = result.and_then(|_| {
                  if parser.files_seen() == 0 {
                      Err(anyhow::anyhow!("the reply names no file from this diff"))
-@@ -4699,79 +4659,6 @@ fn nearest_shown_row(
+@@ -4699,79 +4651,6 @@ fn nearest_shown_row(
          .min_by_key(|candidate| candidate.abs_diff(row))
  }
  
@@ -399,10 +398,10 @@ index cef1c26..8be617e 100644
  pub mod staged_diff;
 diff --git a/crates/git_ui/src/review_model.rs b/crates/git_ui/src/review_model.rs
 new file mode 100644
-index 0000000..f27fc69
+index 0000000..11e159a
 --- /dev/null
 +++ b/crates/git_ui/src/review_model.rs
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,361 @@
 +//! How the review flow reaches a model.
 +//!
 +//! One of Zed's own providers answers when it is signed in. With none, the
@@ -430,24 +429,10 @@ index 0000000..f27fc69
 +/// How long `claude` may write nothing before the request is given up.
 +const CLAUDE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 +
-+/// What a request needs most from its model.
-+#[derive(Clone, Copy)]
-+pub(crate) enum ReviewModelKind {
-+    /// A quick answer from a taste of each file: the reading order.
-+    Fast,
-+    /// A careful answer: notes, draft replies, and summaries.
-+    Thorough,
-+}
-+
-+impl ReviewModelKind {
-+    /// The model `claude` is asked for, by the alias it keeps up to date.
-+    fn claude_model(self) -> &'static str {
-+        match self {
-+            Self::Fast => "haiku",
-+            Self::Thorough => "sonnet",
-+        }
-+    }
-+}
++/// The model `claude` is asked for, by the alias it keeps up to date. One
++/// model does every request: on the reading order a smaller one saves a
++/// second or two and puts helper files after the files that call them.
++const CLAUDE_MODEL: &str = "sonnet";
 +
 +/// One prompt on its way to a model, with each way it can get there.
 +pub(crate) struct ReviewRequest {
@@ -457,29 +442,24 @@ index 0000000..f27fc69
 +        LanguageModel,
 +        LanguageModelRequest,
 +    )>,
-+    claude: Option<(PathBuf, &'static str)>,
++    claude: Option<PathBuf>,
 +}
 +
 +impl ReviewRequest {
 +    /// A request for `prompt`. Fails when Zed has no model and there is no
 +    /// `claude` command either.
-+    pub(crate) fn new(prompt: String, kind: ReviewModelKind, cx: &App) -> Result<Self> {
++    pub(crate) fn new(prompt: String, cx: &App) -> Result<Self> {
 +        let registry = LanguageModelRegistry::read_global(cx);
-+        let model = match kind {
-+            ReviewModelKind::Fast => registry
-+                .default_fast_model(cx)
-+                .or_else(|| registry.commit_message_model(cx)),
-+            ReviewModelKind::Thorough => registry
-+                .commit_message_model(cx)
-+                .or_else(|| registry.default_fast_model(cx)),
-+        };
++        // The commit message model when the settings name one, else the
++        // provider's fast model, else the default model.
++        let model = registry.commit_message_model(cx);
 +        let provider = model.map(|model| {
 +            registry.provider_for_model(&model).map(|provider| {
 +                let request = text_request(prompt.clone(), &model, cx);
 +                (provider, model, request)
 +            })
 +        });
-+        let claude = claude_command().map(|command| (command, kind.claude_model()));
++        let claude = claude_command();
 +        match (provider, claude) {
 +            (Some(Err(error)), None) => Err(error.into()),
 +            (None, None) => bail!(NO_MODEL),
@@ -525,8 +505,8 @@ index 0000000..f27fc69
 +                return Ok(());
 +            }
 +        }
-+        let (command, model) = claude.context(NO_MODEL)?;
-+        stream_from_claude(command, model, prompt, cx, on_chunk).await
++        let command = claude.context(NO_MODEL)?;
++        stream_from_claude(command, CLAUDE_MODEL, prompt, cx, on_chunk).await
 +    }
 +
 +    /// Sends the request and collects the whole reply as text.
