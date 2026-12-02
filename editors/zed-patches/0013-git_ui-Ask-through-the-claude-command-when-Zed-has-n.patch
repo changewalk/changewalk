@@ -1,4 +1,4 @@
-From 726a0deb448a7fd4897414deba4ba8e4c8f888ba Mon Sep 17 00:00:00 2001
+From d53a1b84a9f9bd8ba08ec1e34ebcd53857a436e9 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 30 Nov 2026 18:43:41 +0000
 Subject: [PATCH 13/13] git_ui: Ask through the claude command when Zed has no

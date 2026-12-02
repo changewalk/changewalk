@@ -1,4 +1,4 @@
-From d2d9db19ae35cbc6a6732aaa371be230cb653466 Mon Sep 17 00:00:00 2001
+From 1feda98086137893697cae0b9683f99e99ef74e2 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Fri, 6 Nov 2026 11:21:55 +0000
 Subject: [PATCH 04/13] bundle-mac: Support local installs without Xcode, a

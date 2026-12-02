@@ -1,4 +1,4 @@
-From 6067549769a2d11ec3460ebebac844215a495b31 Mon Sep 17 00:00:00 2001
+From f97c7f8b0f957c56777c9af679113b76fdad87e8 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 17:50:38 +0000
 Subject: [PATCH 05/13] git_ui: Leave n alone in review comment boxes, show

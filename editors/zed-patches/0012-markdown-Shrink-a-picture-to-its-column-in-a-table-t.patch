@@ -1,4 +1,4 @@
-From e67a5e100555c504653900671ef45fef53d06c28 Mon Sep 17 00:00:00 2001
+From 56321bc33d03c85420eecabc76fb767aa9e6a67a Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 16:43:58 +0000
 Subject: [PATCH 12/13] markdown: Shrink a picture to its column in a table

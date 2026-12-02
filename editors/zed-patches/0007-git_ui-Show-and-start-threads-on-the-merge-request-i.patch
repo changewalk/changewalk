@@ -1,4 +1,4 @@
-From 464ee583659f075225cd66afa7fedc604d8d5c0f Mon Sep 17 00:00:00 2001
+From 3409bc9812b4917870a2d9695cdeeee6c00a2c77 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 16:50:56 +0000
 Subject: [PATCH 07/13] git_ui: Show and start threads on the merge request

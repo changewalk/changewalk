@@ -1,4 +1,4 @@
-From 8c3a75c883ff602ccee4477da8812dacf2033a69 Mon Sep 17 00:00:00 2001
+From 99ce501df56969741966064112cd1aeeced4532a Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 15:24:14 +0000
 Subject: [PATCH 10/13] git_ui: Draw merge request threads like the threads on

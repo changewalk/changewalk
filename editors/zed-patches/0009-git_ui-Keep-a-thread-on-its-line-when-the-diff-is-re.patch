@@ -1,4 +1,4 @@
-From 0fcf56a790d00b7a1f0d728032d7753af8984303 Mon Sep 17 00:00:00 2001
+From 4b992d448d7f5e211502600336ce4b044779f75d Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 17:35:28 +0000
 Subject: [PATCH 09/13] git_ui: Keep a thread on its line when the diff is

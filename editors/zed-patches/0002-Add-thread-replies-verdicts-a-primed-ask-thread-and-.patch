@@ -1,4 +1,4 @@
-From fe8d2c5f56b65afbaa78e6c2bc7f749e4cd75329 Mon Sep 17 00:00:00 2001
+From 0890f1354021e17f3b8e1eded2949312bc601a85 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Tue, 27 Oct 2026 17:55:06 +0000
 Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
@@ -36,7 +36,7 @@ Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
  create mode 100644 crates/git_ui/src/review_summary_prompt.txt
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 7ec8da5b71..902266599d 100644
+index 7ec8da5b71..08bc76d820 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -7187,6 +7187,7 @@ dependencies = [
@@ -51,7 +51,7 @@ index 7ec8da5b71..902266599d 100644
   "serde",
   "serde_json",
   "settings",
-+ "sha1",
++ "sha1 0.10.6",
   "smallvec",
   "strum 0.28.0",
   "sysinfo 0.39.6",
