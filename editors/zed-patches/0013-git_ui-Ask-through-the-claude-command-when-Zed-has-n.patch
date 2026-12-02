@@ -1,4 +1,4 @@
-From 93b3824af47a92ba79c5e404a2285b85e7d56976 Mon Sep 17 00:00:00 2001
+From 726a0deb448a7fd4897414deba4ba8e4c8f888ba Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 30 Nov 2026 18:43:41 +0000
 Subject: [PATCH 13/13] git_ui: Ask through the claude command when Zed has no
@@ -34,10 +34,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  create mode 100644 crates/git_ui/src/review_model.rs
 
 diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
-index 881babb..d380dc7 100644
+index f17b9fcbea..c6b155ac89 100644
 --- a/crates/agent_ui/src/agent_panel.rs
 +++ b/crates/agent_ui/src/agent_panel.rs
-@@ -359,6 +359,27 @@ struct SerializedActiveThread {
+@@ -468,6 +468,27 @@ struct SerializedActiveThread {
      work_dirs: Option<SerializedPathList>,
  }
  
@@ -65,7 +65,7 @@ index 881babb..d380dc7 100644
  pub fn init(cx: &mut App) {
      cx.observe_new(
          |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
-@@ -612,8 +633,9 @@ pub fn init(cx: &mut App) {
+@@ -721,8 +742,9 @@ pub fn init(cx: &mut App) {
  
                      let focus = action.focus;
                      panel.update(cx, |panel, cx| {
@@ -76,7 +76,7 @@ index 881babb..d380dc7 100644
                              None,
                              None,
                              None,
-@@ -7117,6 +7139,40 @@ mod tests {
+@@ -7220,6 +7242,40 @@ mod tests {
          });
      }
  
@@ -118,7 +118,7 @@ index 881babb..d380dc7 100644
      fn test_is_known_terminal_agent_command() {
          assert!(is_known_terminal_agent_command("claude"));
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 50e4ae4..151f05d 100644
+index 50e4ae4d88..151f05d159 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -7,6 +7,7 @@ use crate::{
@@ -385,10 +385,10 @@ index 50e4ae4..151f05d 100644
  const TRACKED_SORT_PREFIX: u64 = 2;
  const NEW_SORT_PREFIX: u64 = 3;
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index cef1c26..8be617e 100644
+index adcdca6c15..2582fcd61a 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -57,6 +57,7 @@ pub mod project_diff;
+@@ -56,6 +56,7 @@ pub mod project_diff;
  pub(crate) mod remote_output;
  pub mod repository_selector;
  mod review_cache;
@@ -398,7 +398,7 @@ index cef1c26..8be617e 100644
  pub mod staged_diff;
 diff --git a/crates/git_ui/src/review_model.rs b/crates/git_ui/src/review_model.rs
 new file mode 100644
-index 0000000..11e159a
+index 0000000000..11e159a8bd
 --- /dev/null
 +++ b/crates/git_ui/src/review_model.rs
 @@ -0,0 +1,361 @@

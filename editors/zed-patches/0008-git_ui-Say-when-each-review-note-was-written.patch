@@ -1,4 +1,4 @@
-From ba30fd77886d050c3837588ab1afa76cd235fece Mon Sep 17 00:00:00 2001
+From 933deccd1c2bb90e0edda17b1f4c0a3c93be0af8 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 16:59:17 +0000
 Subject: [PATCH 08/13] git_ui: Say when each review note was written
@@ -20,7 +20,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  4 files changed, 154 insertions(+), 9 deletions(-)
 
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index e82e20d..588d8aa 100644
+index e89c12e0fe..a228645134 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -175,6 +175,8 @@ pub(super) struct DiffHunkKey {
@@ -42,7 +42,7 @@ index e82e20d..588d8aa 100644
  }
  
  /// A review comment lifted out of the editor by file and row, so it can be
-@@ -968,6 +973,7 @@ impl Editor {
+@@ -967,6 +972,7 @@ impl Editor {
          replies: Vec<ReviewReply>,
          resolved: bool,
          since_last_review: bool,
@@ -50,7 +50,7 @@ index e82e20d..588d8aa 100644
          window: &mut Window,
          cx: &mut Context<Self>,
      ) -> bool {
-@@ -988,6 +994,7 @@ impl Editor {
+@@ -987,6 +993,7 @@ impl Editor {
                      thread.replies = replies;
                      thread.resolved = resolved;
                      thread.since_last_review = since_last_review;
@@ -58,7 +58,7 @@ index e82e20d..588d8aa 100644
                      comment.reply_markdown = reply_markdown;
                  }
              },
-@@ -3433,6 +3440,7 @@ impl Editor {
+@@ -3418,6 +3425,7 @@ impl Editor {
          let thread = first.thread.as_ref();
          let resolved = thread.is_some_and(|thread| thread.resolved);
          let since_last_review = thread.is_some_and(|thread| thread.since_last_review);
@@ -66,7 +66,7 @@ index e82e20d..588d8aa 100644
          let replies: usize = comments
              .iter()
              .filter_map(|comment| comment.thread.as_ref())
-@@ -3509,6 +3517,13 @@ impl Editor {
+@@ -3494,6 +3502,13 @@ impl Editor {
                              .size(LabelSize::Small)
                              .color(Color::Default),
                      )
@@ -80,7 +80,7 @@ index e82e20d..588d8aa 100644
                      .child(
                          Label::new(if resolved { "Resolved" } else { "Open" })
                              .size(LabelSize::XSmall)
-@@ -3760,11 +3775,22 @@ impl Editor {
+@@ -3745,11 +3760,22 @@ impl Editor {
              .py_1()
              .gap_0p5()
              .child(
@@ -108,7 +108,7 @@ index e82e20d..588d8aa 100644
              )
              .child(
                  div()
-@@ -3820,6 +3846,10 @@ impl Editor {
+@@ -3805,6 +3831,10 @@ impl Editor {
              .thread
              .as_ref()
              .is_some_and(|thread| thread.since_last_review);
@@ -119,7 +119,7 @@ index e82e20d..588d8aa 100644
          let lines = estimated_body_lines(&comment.comment);
  
          let header = h_flex()
-@@ -3848,6 +3878,13 @@ impl Editor {
+@@ -3833,6 +3863,13 @@ impl Editor {
                      .size(LabelSize::Small)
                      .color(Color::Muted),
              )
@@ -134,7 +134,7 @@ index e82e20d..588d8aa 100644
              .child(if is_editing {
                  // Editing mode: show close and confirm buttons
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index b7dabc1..d00cd98 100644
+index b7dabc1321..d00cd98969 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -1672,6 +1672,7 @@ mod tests {
@@ -146,7 +146,7 @@ index b7dabc1..d00cd98 100644
          let open_thread = |notes: Vec<RemoteNote>| GeneralDiscussion {
              id: "open".into(),
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 5cc8165..04f264b 100644
+index 5cc8165e10..04f264ba6e 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -225,6 +225,8 @@ struct GeneralThread {
@@ -333,7 +333,7 @@ index 5cc8165..04f264b 100644
 +    }
 +}
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index 4ac31ad..7349938 100644
+index 4ac31adf1b..7349938107 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -290,6 +290,8 @@ pub struct RemoteNote {

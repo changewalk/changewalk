@@ -1,4 +1,4 @@
-From 08d6d59bf239fcb9370f49a4beded3f4ed5c7b3d Mon Sep 17 00:00:00 2001
+From 2060aef80938a492211cf1f926ad2c73bedae13f Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 15:55:56 +0000
 Subject: [PATCH 11/13] git_ui: Draw the pictures in a merge request's
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  4 files changed, 526 insertions(+), 9 deletions(-)
 
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 1b5a37d..05cb425 100644
+index 1b5a37d112..05cb4257f5 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -1808,6 +1808,113 @@ mod tests {
@@ -140,7 +140,7 @@ index 1b5a37d..05cb425 100644
      async fn test_branch_diff_action_matches_existing_item_by_base_ref(cx: &mut TestAppContext) {
          init_test(cx);
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 25d385a..50e4ae4 100644
+index 25d385acce..50e4ae4d88 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -4,7 +4,7 @@ use crate::{
@@ -432,7 +432,7 @@ index 25d385a..50e4ae4 100644
      /// own time zone, which is not always the day GitLab's UTC stamp names.
      #[test]
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index 7349938..00ae0b4 100644
+index 7349938107..00ae0b46e3 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -410,6 +410,118 @@ fn parse_started_discussion(text: &str) -> Result<GeneralDiscussion> {
@@ -676,7 +676,7 @@ index 7349938..00ae0b4 100644
      fn project_path_comes_off_the_web_url() {
          assert_eq!(
 diff --git a/crates/git_ui/src/review_cache.rs b/crates/git_ui/src/review_cache.rs
-index 34d591e..3471b43 100644
+index 34d591e4a4..3471b43685 100644
 --- a/crates/git_ui/src/review_cache.rs
 +++ b/crates/git_ui/src/review_cache.rs
 @@ -1,10 +1,10 @@

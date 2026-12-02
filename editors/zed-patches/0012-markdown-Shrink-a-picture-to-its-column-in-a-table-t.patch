@@ -1,4 +1,4 @@
-From 72ce2aeca3ed80541503cd42525b05535f14ca7a Mon Sep 17 00:00:00 2001
+From e67a5e100555c504653900671ef45fef53d06c28 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 16:43:58 +0000
 Subject: [PATCH 12/13] markdown: Shrink a picture to its column in a table
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  2 files changed, 148 insertions(+), 4 deletions(-)
 
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 05cb425..f04d7cf 100644
+index 05cb4257f5..f04d7cf883 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -1877,7 +1877,7 @@ mod tests {
@@ -46,10 +46,10 @@ index 05cb425..f04d7cf 100644
              before.size.width >= px(40.) && before.size.width < px(50.),
              "{before:?}"
 diff --git a/crates/markdown/src/markdown.rs b/crates/markdown/src/markdown.rs
-index 9399165..60ff532 100644
+index 599dc1e231..20383ecbf2 100644
 --- a/crates/markdown/src/markdown.rs
 +++ b/crates/markdown/src/markdown.rs
-@@ -2018,12 +2018,36 @@ impl MarkdownElement {
+@@ -2057,12 +2057,36 @@ impl MarkdownElement {
              .map(|link| link.destination_url.clone());
          let fallback_opens_image_url = enclosing_link_url.is_none();
  
@@ -87,7 +87,7 @@ index 9399165..60ff532 100644
              let wrapper = if !self.style.prevent_mouse_interaction
                  && let Some(url) = enclosing_link_url
              {
-@@ -2064,6 +2088,7 @@ impl MarkdownElement {
+@@ -2103,6 +2127,7 @@ impl MarkdownElement {
              };
              wrapper.child(
                  img(source)
@@ -95,7 +95,7 @@ index 9399165..60ff532 100644
                      .id(("markdown-image", range.start))
                      .min_w_0()
                      .max_w_full()
-@@ -6958,6 +6983,125 @@ mod tests {
+@@ -7021,6 +7046,125 @@ mod tests {
          }
      }
  

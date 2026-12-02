@@ -1,4 +1,4 @@
-From 966240c5ffefb41359fb4c44f014a6ad2e17dbd5 Mon Sep 17 00:00:00 2001
+From d0beb476e9630a9f0d3dcd042123e9ef8014f12b Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Thu, 15 Oct 2026 11:34:36 +0100
 Subject: [PATCH 01/13] Add a model-suggested review order and GitLab review
@@ -26,19 +26,19 @@ Subject: [PATCH 01/13] Add a model-suggested review order and GitLab review
  create mode 100644 crates/git_ui/src/review_order_prompt.txt
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 3d57d3c..7b4440d 100644
+index 2da8b67677..7ec8da5b71 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -7115,6 +7115,7 @@ dependencies = [
-  "ui_input",
+@@ -7216,6 +7216,7 @@ dependencies = [
   "unicode-width 0.2.2",
   "unindent",
+  "url",
 + "urlencoding",
   "util",
   "watch",
   "workspace",
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index 22a0f0a..9ed7081 100644
+index afaa96392b..1b5cecb5d7 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
 @@ -111,6 +111,7 @@ pub use element::{
@@ -50,7 +50,7 @@ index 22a0f0a..9ed7081 100644
  pub use git::{
      DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 2fd6731..67eccb4 100644
+index e15d981553..e895295020 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -225,6 +225,16 @@ impl StoredReviewComment {
@@ -70,7 +70,7 @@ index 2fd6731..67eccb4 100644
  impl Editor {
      pub fn diff_hunks_in_ranges<'a>(
          &'a self,
-@@ -753,6 +763,21 @@ impl Editor {
+@@ -752,6 +762,21 @@ impl Editor {
              .sum()
      }
  
@@ -92,7 +92,7 @@ index 2fd6731..67eccb4 100644
      /// Adds a new review comment to a specific hunk.
      pub(super) fn add_review_comment(
          &mut self,
-@@ -1164,7 +1189,7 @@ impl Editor {
+@@ -1162,7 +1187,7 @@ impl Editor {
      }
  
      /// Removes a review comment by ID from any hunk.
@@ -102,7 +102,7 @@ index 2fd6731..67eccb4 100644
              if let Some(index) = comments.iter().position(|c| c.id == id) {
                  comments.remove(index);
 diff --git a/crates/git_ui/Cargo.toml b/crates/git_ui/Cargo.toml
-index b048435..b4b033a 100644
+index 781eddc291..af52a9b989 100644
 --- a/crates/git_ui/Cargo.toml
 +++ b/crates/git_ui/Cargo.toml
 @@ -36,6 +36,7 @@ fuzzy.workspace = true
@@ -114,7 +114,7 @@ index b048435..b4b033a 100644
  language.workspace = true
  language_model.workspace = true
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 03e09e5..42cef4a 100644
+index 03e09e507f..42cef4a06d 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -3,8 +3,9 @@ use crate::{
@@ -401,7 +401,7 @@ index 03e09e5..42cef4a 100644
      }
  }
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 02d73bb..3860cb2 100644
+index 02d73bba29..3860cb24a9 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -2,23 +2,37 @@ use crate::{
@@ -1371,10 +1371,10 @@ index 02d73bb..3860cb2 100644
          TRACKED_SORT_PREFIX
      } else if repo.had_conflict_on_last_merge_head_change(repo_path) {
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index b6cfa80..b6bce38 100644
+index d2a6952741..950ee02041 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -50,11 +50,13 @@ mod git_panel_settings;
+@@ -49,11 +49,13 @@ mod git_panel_settings;
  pub mod git_picker;
  mod git_runtime_diagnostics;
  mod git_timestamp;
@@ -1390,7 +1390,7 @@ index b6cfa80..b6bce38 100644
  pub mod stash_picker;
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
 new file mode 100644
-index 0000000..c757a94
+index 0000000000..c757a949b9
 --- /dev/null
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -0,0 +1,292 @@
@@ -1687,7 +1687,7 @@ index 0000000..c757a94
 +    }
 +}
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index b9e64d7..620c772 100644
+index 01d5aee125..d73121c4eb 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -1,10 +1,11 @@
@@ -1712,8 +1712,8 @@ index b9e64d7..620c772 100644
  use std::any::{Any, TypeId};
  use std::sync::Arc;
  use ui::{DiffStat, Divider, Tooltip, prelude::*};
-@@ -57,6 +58,14 @@ actions!(
-         LeaderAndFollower,
+@@ -56,6 +57,14 @@ actions!(
+         ReviewDiff,
          /// Compare with a specific branch
          CompareWithBranch,
 +        /// Asks the commit message model for the order to read the diff's
@@ -1727,7 +1727,7 @@ index b9e64d7..620c772 100644
      ]
  );
  
-@@ -397,6 +406,22 @@ impl ProjectDiff {
+@@ -367,6 +376,22 @@ impl ProjectDiff {
      pub fn excerpt_file_paths(&self, cx: &App) -> Vec<String> {
          self.diff.read(cx).excerpt_file_paths(cx)
      }
@@ -1750,7 +1750,7 @@ index b9e64d7..620c772 100644
  }
  
  struct ButtonStates {
-@@ -583,9 +608,46 @@ impl Item for ProjectDiff {
+@@ -553,9 +578,46 @@ impl Item for ProjectDiff {
      }
  }
  
@@ -1799,7 +1799,7 @@ index b9e64d7..620c772 100644
      }
  }
  
-@@ -820,6 +882,9 @@ impl Render for ProjectDiffToolbar {
+@@ -790,6 +852,9 @@ impl Render for ProjectDiffToolbar {
  
          let (additions, deletions) = project_diff.read(cx).calculate_changed_lines(cx);
          let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
@@ -1809,7 +1809,7 @@ index b9e64d7..620c772 100644
  
          let stage_all_button_width = rems(5.);
  
-@@ -960,18 +1025,80 @@ impl Render for ProjectDiffToolbar {
+@@ -930,18 +995,80 @@ impl Render for ProjectDiffToolbar {
                          this.dispatch_action(&Commit, window, cx);
                      })),
              )
@@ -1897,7 +1897,7 @@ index b9e64d7..620c772 100644
  pub(crate) fn render_send_review_to_agent_button(
      review_count: usize,
      focus_handle: &FocusHandle,
-@@ -992,6 +1119,31 @@ pub(crate) fn render_send_review_to_agent_button(
+@@ -962,6 +1089,31 @@ pub(crate) fn render_send_review_to_agent_button(
      ))
  }
  
@@ -1929,7 +1929,7 @@ index b9e64d7..620c772 100644
  #[cfg(test)]
  mod tests {
      use buffer_diff::DiffHunkSecondaryStatus;
-@@ -2260,6 +2412,90 @@ mod tests {
+@@ -2230,6 +2382,90 @@ mod tests {
          assert_eq!(paths, vec!["lib/foo.rs", "src/foo.rs", "m.rs"]);
      }
  
@@ -2022,7 +2022,7 @@ index b9e64d7..620c772 100644
          init_test(cx);
 diff --git a/crates/git_ui/src/review_notes_prompt.txt b/crates/git_ui/src/review_notes_prompt.txt
 new file mode 100644
-index 0000000..ac313c6
+index 0000000000..ac313c6f64
 --- /dev/null
 +++ b/crates/git_ui/src/review_notes_prompt.txt
 @@ -0,0 +1,22 @@
@@ -2050,7 +2050,7 @@ index 0000000..ac313c6
 +]
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
 new file mode 100644
-index 0000000..6d231d5
+index 0000000000..6d231d5f9d
 --- /dev/null
 +++ b/crates/git_ui/src/review_order.rs
 @@ -0,0 +1,432 @@
@@ -2488,7 +2488,7 @@ index 0000000..6d231d5
 +}
 diff --git a/crates/git_ui/src/review_order_prompt.txt b/crates/git_ui/src/review_order_prompt.txt
 new file mode 100644
-index 0000000..8ab4b2c
+index 0000000000..8ab4b2c993
 --- /dev/null
 +++ b/crates/git_ui/src/review_order_prompt.txt
 @@ -0,0 +1,22 @@
@@ -2515,7 +2515,7 @@ index 0000000..8ab4b2c
 +  {"path": "Cargo.lock", "reason": "Lock file update, skim."}
 +]
 diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
-index c20f4ab..694e700 100644
+index b9eb541d87..728d0071ea 100644
 --- a/crates/zed/src/main.rs
 +++ b/crates/zed/src/main.rs
 @@ -35,8 +35,8 @@ use futures::{
@@ -2527,9 +2527,9 @@ index c20f4ab..694e700 100644
 +    App, AppContext, Application, AsyncApp, EntityId, QuitMode, SharedString, Task, TaskExt,
 +    UpdateGlobal as _, WindowHandle, block_on,
  };
- use gpui_platform;
  
-@@ -1749,6 +1749,51 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut
+ use gpui_tokio::Tokio;
+@@ -1748,6 +1748,51 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut
                  })
                  .detach_and_log_err(cx);
              }
@@ -2582,7 +2582,7 @@ index c20f4ab..694e700 100644
  
          return;
 diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
-index 38360b0..5dad317 100644
+index 5bd23af02d..a3bdc18b8b 100644
 --- a/crates/zed/src/zed/open_listener.rs
 +++ b/crates/zed/src/zed/open_listener.rs
 @@ -80,6 +80,16 @@ pub enum OpenRequestKind {

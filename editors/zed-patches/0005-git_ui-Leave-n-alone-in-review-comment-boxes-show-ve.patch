@@ -1,4 +1,4 @@
-From fc9a6800d6a7e81cd6f631f25383842ce191c73a Mon Sep 17 00:00:00 2001
+From 6067549769a2d11ec3460ebebac844215a495b31 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Mon, 9 Nov 2026 17:50:38 +0000
 Subject: [PATCH 05/13] git_ui: Leave n alone in review comment boxes, show
@@ -25,10 +25,10 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  4 files changed, 61 insertions(+), 7 deletions(-)
 
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
-index 6ac6e94..7c21033 100644
+index e2c2a3947c..d2c7acea0c 100644
 --- a/assets/keymaps/default-macos.json
 +++ b/assets/keymaps/default-macos.json
-@@ -1181,20 +1181,32 @@
+@@ -1182,20 +1182,32 @@
    },
    {
      // Stepping through the review comments; with vim on this takes `n` from
@@ -65,7 +65,7 @@ index 6ac6e94..7c21033 100644
      "context": "CommitEditor > Editor",
      "use_key_equivalents": true,
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index b373109..f43bfb6 100644
+index b37310972c..f43bfb6d8e 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -1075,11 +1075,16 @@ impl SerializableItem for BranchDiff {
@@ -98,7 +98,7 @@ index b373109..f43bfb6 100644
              ToolbarItemLocation::PrimaryRight
          } else {
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 92825a4..8aca54d 100644
+index 92825a4a78..8aca54d3c8 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -1362,6 +1362,26 @@ impl DiffMultibuffer {
@@ -129,10 +129,10 @@ index 92825a4..8aca54d 100644
                          this.load_merge_request_details(cx);
                          this.show_review_toast(format!("{what} on !{iid}"), cx);
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index ef7e3f5..266ac62 100644
+index 6741743117..2a41df01e7 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
-@@ -908,6 +908,8 @@ pub(crate) mod persistence {
+@@ -878,6 +878,8 @@ pub(crate) mod persistence {
  pub struct ProjectDiffToolbar {
      project_diff: Option<WeakEntity<ProjectDiff>>,
      workspace: WeakEntity<Workspace>,
@@ -141,7 +141,7 @@ index ef7e3f5..266ac62 100644
  }
  
  impl ProjectDiffToolbar {
-@@ -915,6 +917,7 @@ impl ProjectDiffToolbar {
+@@ -885,6 +887,7 @@ impl ProjectDiffToolbar {
          Self {
              project_diff: None,
              workspace: workspace.weak_handle(),
@@ -149,7 +149,7 @@ index ef7e3f5..266ac62 100644
          }
      }
  
-@@ -970,6 +973,10 @@ impl ToolbarItemView for ProjectDiffToolbar {
+@@ -940,6 +943,10 @@ impl ToolbarItemView for ProjectDiffToolbar {
          self.project_diff = active_pane_item
              .and_then(|item| item.act_as::<ProjectDiff>(cx))
              .map(|entity| entity.downgrade());
@@ -160,7 +160,7 @@ index ef7e3f5..266ac62 100644
          if self.project_diff.is_some() {
              ToolbarItemLocation::PrimaryRight
          } else {
-@@ -1286,10 +1293,16 @@ pub(crate) fn render_review_buttons(
+@@ -1256,10 +1263,16 @@ pub(crate) fn render_review_buttons(
          );
      }
      if let Some((approved, busy)) = diff.approval_state() {

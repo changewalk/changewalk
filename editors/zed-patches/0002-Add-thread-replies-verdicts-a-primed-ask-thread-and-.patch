@@ -1,4 +1,4 @@
-From 106cf12108cba81f8e34b3a50ba17204d3fe472d Mon Sep 17 00:00:00 2001
+From fe8d2c5f56b65afbaa78e6c2bc7f749e4cd75329 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Tue, 27 Oct 2026 17:55:06 +0000
 Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
@@ -36,10 +36,10 @@ Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
  create mode 100644 crates/git_ui/src/review_summary_prompt.txt
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 7b4440d..66ce006 100644
+index 7ec8da5b71..902266599d 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -7087,6 +7087,7 @@ dependencies = [
+@@ -7187,6 +7187,7 @@ dependencies = [
   "menu",
   "multi_buffer",
   "notifications",
@@ -47,7 +47,7 @@ index 7b4440d..66ce006 100644
   "picker",
   "pretty_assertions",
   "project",
-@@ -7099,6 +7100,7 @@ dependencies = [
+@@ -7199,6 +7200,7 @@ dependencies = [
   "serde",
   "serde_json",
   "settings",
@@ -56,10 +56,10 @@ index 7b4440d..66ce006 100644
   "strum 0.28.0",
   "sysinfo 0.39.6",
 diff --git a/Cargo.toml b/Cargo.toml
-index a090642..39f8232 100644
+index a58ed4d13a..41a16362e0 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -909,6 +909,7 @@ serde_path_to_error = "0.1.17"
+@@ -915,6 +915,7 @@ serde_path_to_error = "0.1.17"
  serde_urlencoded = "0.7"
  serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
  serde_yaml_ng = "0.10"
@@ -68,7 +68,7 @@ index a090642..39f8232 100644
  shellexpand = "3.1"
  shlex = "2.0"
 diff --git a/README.md b/README.md
-index 9f641fb..8d7ccd1 100644
+index 9f641fb384..8d7ccd1d09 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,3 +1,5 @@
@@ -78,10 +78,10 @@ index 9f641fb..8d7ccd1 100644
  
  [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
-index 9cfba31..6889651 100644
+index 11f2cedba0..5bbb1f2703 100644
 --- a/assets/keymaps/default-macos.json
 +++ b/assets/keymaps/default-macos.json
-@@ -1176,6 +1176,7 @@
+@@ -1177,6 +1177,7 @@
        "cmd-ctrl-y": "git::StageAll",
        "cmd-ctrl-shift-y": "git::UnstageAll",
        "cmd-alt-z": "git::RestoreAndNext",
@@ -90,7 +90,7 @@ index 9cfba31..6889651 100644
    },
    {
 diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
-index 78a91d1..881babb 100644
+index 74db026ec4..f17b9fcbea 100644
 --- a/crates/agent_ui/src/agent_panel.rs
 +++ b/crates/agent_ui/src/agent_panel.rs
 @@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ index 78a91d1..881babb 100644
          ResolveConflictsWithAgent, ReviewBranchDiff, SelectAgent,
      },
      assistant::{
-@@ -573,6 +573,61 @@ pub fn init(cx: &mut App) {
+@@ -682,6 +682,61 @@ pub fn init(cx: &mut App) {
                          );
                      });
                  })
@@ -167,10 +167,10 @@ index 78a91d1..881babb 100644
                      |workspace, action: &ResolveConflictsWithAgent, window, cx| {
                          let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
 diff --git a/crates/agent_ui/src/agent_ui.rs b/crates/agent_ui/src/agent_ui.rs
-index 6b6e1f9..bc720e0 100644
+index c55646c5b2..9882cff9fc 100644
 --- a/crates/agent_ui/src/agent_ui.rs
 +++ b/crates/agent_ui/src/agent_ui.rs
-@@ -268,6 +268,9 @@ pub enum AgentThreadSource {
+@@ -267,6 +267,9 @@ pub enum AgentThreadSource {
      AgentPanel,
      GitPanel,
      Sidebar,
@@ -180,7 +180,7 @@ index 6b6e1f9..bc720e0 100644
  }
  
  impl AgentThreadSource {
-@@ -276,6 +279,7 @@ impl AgentThreadSource {
+@@ -275,6 +278,7 @@ impl AgentThreadSource {
              Self::AgentPanel => "agent_panel",
              Self::GitPanel => "git_panel",
              Self::Sidebar => "sidebar",
@@ -189,10 +189,10 @@ index 6b6e1f9..bc720e0 100644
      }
  }
 diff --git a/crates/agent_ui/src/conversation_view.rs b/crates/agent_ui/src/conversation_view.rs
-index d33fc64..673daca 100644
+index f7832b5c42..de2f7167bb 100644
 --- a/crates/agent_ui/src/conversation_view.rs
 +++ b/crates/agent_ui/src/conversation_view.rs
-@@ -806,6 +806,9 @@ pub enum AcpServerViewEvent {
+@@ -815,6 +815,9 @@ pub enum AcpServerViewEvent {
  impl EventEmitter<AcpServerViewEvent> for ConversationView {}
  
  pub struct ConversationView {
@@ -202,7 +202,7 @@ index d33fc64..673daca 100644
      agent: Rc<dyn AgentServer>,
      connection_store: Entity<AgentConnectionStore>,
      connection_key: Agent,
-@@ -1125,6 +1128,7 @@ impl ConversationView {
+@@ -1148,6 +1151,7 @@ impl ConversationView {
          let thread_id = thread_id.unwrap_or_else(ThreadId::new);
  
          Self {
@@ -210,7 +210,7 @@ index d33fc64..673daca 100644
              agent: agent.clone(),
              connection_store: connection_store.clone(),
              connection_key: connection_key.clone(),
-@@ -3410,11 +3414,32 @@ impl ConversationView {
+@@ -3556,11 +3560,32 @@ impl ConversationView {
          window: &mut Window,
          cx: &mut Context<Self>,
      ) {
@@ -244,7 +244,7 @@ index d33fc64..673daca 100644
          let Some(workspace) = self.workspace.upgrade() else {
              return false;
 diff --git a/crates/editor/src/actions.rs b/crates/editor/src/actions.rs
-index 1365399..3c2139d 100644
+index 136539966e..3c2139d415 100644
 --- a/crates/editor/src/actions.rs
 +++ b/crates/editor/src/actions.rs
 @@ -1075,3 +1075,43 @@ pub struct ConfirmEditReviewComment {
@@ -292,7 +292,7 @@ index 1365399..3c2139d 100644
 +    pub id: usize,
 +}
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index 9ed7081..feb9d0f 100644
+index 1b5cecb5d7..79037f9a6e 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
 @@ -111,7 +111,6 @@ pub use element::{
@@ -311,7 +311,7 @@ index 9ed7081..feb9d0f 100644
  pub use hover_popover::hover_markdown_style;
  pub use inlays::Inlay;
  pub use inline_input::InlineInputState;
-@@ -12722,6 +12722,23 @@ pub enum EditorEvent {
+@@ -12713,6 +12713,23 @@ pub enum EditorEvent {
          /// The new total count of review comments.
          total_count: usize,
      },
@@ -336,7 +336,7 @@ index 9ed7081..feb9d0f 100644
          text: Arc<str>,
      },
 diff --git a/crates/editor/src/element.rs b/crates/editor/src/element.rs
-index afc15a1..98890e0 100644
+index e7038226c2..5daf334f87 100644
 --- a/crates/editor/src/element.rs
 +++ b/crates/editor/src/element.rs
 @@ -663,6 +663,11 @@ impl EditorElement {
@@ -352,7 +352,7 @@ index afc15a1..98890e0 100644
          register_action(editor, window, Editor::go_to_next_change);
          register_action(editor, window, Editor::go_to_prev_reference);
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 67eccb4..42a73f3 100644
+index e895295020..587ff4b5ec 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -1,11 +1,15 @@
@@ -534,7 +534,7 @@ index 67eccb4..42a73f3 100644
  }
  
  impl Editor {
-@@ -571,8 +694,6 @@ impl Editor {
+@@ -570,8 +693,6 @@ impl Editor {
          cx: &mut Context<Self>,
      ) {
          let Range { start, end } = display_range.sorted();
@@ -543,7 +543,7 @@ index 67eccb4..42a73f3 100644
          let editor_snapshot = self.snapshot(window, cx);
  
          // Convert display rows to multibuffer points
-@@ -582,6 +703,27 @@ impl Editor {
+@@ -581,6 +702,27 @@ impl Editor {
          let end_point = editor_snapshot
              .display_snapshot
              .display_point_to_point(end.as_display_point(), Bias::Left);
@@ -571,7 +571,7 @@ index 67eccb4..42a73f3 100644
          let end_multi_buffer_row = MultiBufferRow(end_point.row);
  
          // Create anchor range for the selected lines (start of first line to end of last line)
-@@ -593,9 +735,12 @@ impl Editor {
+@@ -592,9 +734,12 @@ impl Editor {
              buffer_snapshot.anchor_after(start_point)..buffer_snapshot.anchor_before(line_end);
  
          // Compute the hunk key for this display row
@@ -587,7 +587,7 @@ index 67eccb4..42a73f3 100644
              .unwrap_or_else(|| Arc::from(util::rel_path::RelPath::empty()));
          let hunk_start_anchor = buffer_snapshot.anchor_before(start_point);
          let new_hunk_key = DiffHunkKey {
-@@ -608,13 +753,17 @@ impl Editor {
+@@ -607,13 +752,17 @@ impl Editor {
              Self::hunk_keys_match(&overlay.hunk_key, &new_hunk_key, &buffer_snapshot)
          }) {
              // Just focus the existing overlay's prompt editor
@@ -609,7 +609,7 @@ index 67eccb4..42a73f3 100644
  
          // Get the current user's avatar URI from the project's user_store
          let user_avatar_uri = self.project.as_ref().and_then(|project| {
-@@ -656,7 +805,7 @@ impl Editor {
+@@ -655,7 +804,7 @@ impl Editor {
          });
  
          // Calculate initial height based on existing comments for this hunk
@@ -618,7 +618,7 @@ index 67eccb4..42a73f3 100644
  
          // Create the overlay block
          let prompt_editor_for_render = prompt_editor.clone();
-@@ -680,26 +829,30 @@ impl Editor {
+@@ -679,26 +828,30 @@ impl Editor {
          let block_ids = self.insert_blocks([block], None, cx);
          let Some(block_id) = block_ids.into_iter().next() else {
              log::error!("Failed to insert diff review overlay block");
@@ -655,7 +655,7 @@ index 67eccb4..42a73f3 100644
      }
  
      /// Stores the diff review comment locally.
-@@ -773,152 +926,584 @@ impl Editor {
+@@ -772,152 +925,584 @@ impl Editor {
                      file_path: key.file_path.clone(),
                      range: comment.range.clone(),
                      text: comment.comment.clone(),
@@ -1338,7 +1338,7 @@ index 67eccb4..42a73f3 100644
              .all(&self.display_snapshot(cx))
              .into_iter()
              .map(|selection| selection.range())
-@@ -1210,8 +1795,10 @@ impl Editor {
+@@ -1208,8 +1793,10 @@ impl Editor {
          new_comment: String,
          cx: &mut Context<Self>,
      ) -> bool {
@@ -1349,7 +1349,7 @@ index 67eccb4..42a73f3 100644
                  comment.comment = new_comment;
                  comment.is_editing = false;
                  cx.emit(EditorEvent::ReviewCommentsChanged {
-@@ -1499,6 +2086,51 @@ impl Editor {
+@@ -1497,6 +2084,51 @@ impl Editor {
          self.cancel_edit_review_comment(action.id, window, cx);
      }
  
@@ -1401,7 +1401,7 @@ index 67eccb4..42a73f3 100644
      /// Handles the DeleteReviewComment action - removes a comment.
      pub(super) fn delete_review_comment(
          &mut self,
-@@ -2094,20 +2726,43 @@ impl Editor {
+@@ -2092,20 +2724,43 @@ impl Editor {
          comments_expanded: bool,
          snapshot: &MultiBufferSnapshot,
      ) -> u32 {
@@ -1448,7 +1448,7 @@ index 67eccb4..42a73f3 100644
      pub fn stage_or_unstage_diff_hunks(
          &mut self,
          stage: bool,
-@@ -2553,52 +3208,81 @@ impl Editor {
+@@ -2538,52 +3193,81 @@ impl Editor {
          let theme = cx.theme();
          let colors = theme.colors();
  
@@ -1572,7 +1572,7 @@ index 67eccb4..42a73f3 100644
  
          v_flex()
              .w_full()
-@@ -2694,25 +3378,172 @@ impl Editor {
+@@ -2679,25 +3363,172 @@ impl Editor {
                      comments,
                      comments_expanded,
                      inline_editors,
@@ -1745,7 +1745,7 @@ index 67eccb4..42a73f3 100644
  
          v_flex()
              .w_full()
-@@ -2728,12 +3559,14 @@ impl Editor {
+@@ -2713,12 +3544,14 @@ impl Editor {
                      .py_1()
                      .cursor_pointer()
                      .rounded_md()
@@ -1765,7 +1765,7 @@ index 67eccb4..42a73f3 100644
                      })
                      .child(
                          Icon::new(if expanded {
-@@ -2746,7 +3579,7 @@ impl Editor {
+@@ -2731,7 +3564,7 @@ impl Editor {
                      )
                      .child(
                          Label::new(format!(
@@ -1774,7 +1774,7 @@ index 67eccb4..42a73f3 100644
                              comment_count,
                              if comment_count == 1 { "" } else { "s" }
                          ))
-@@ -2754,79 +3587,229 @@ impl Editor {
+@@ -2739,79 +3572,229 @@ impl Editor {
                          .color(Color::Muted),
                      ),
              )
@@ -2039,7 +2039,7 @@ index 67eccb4..42a73f3 100644
              .child(if is_editing {
                  // Editing mode: show close and confirm buttons
                  h_flex()
-@@ -2866,9 +3849,132 @@ impl Editor {
+@@ -2851,9 +3834,132 @@ impl Editor {
                          }),
                      )
                      .into_any_element()
@@ -2175,7 +2175,7 @@ index 67eccb4..42a73f3 100644
      }
  
 diff --git a/crates/feature_flags/src/flags.rs b/crates/feature_flags/src/flags.rs
-index 6a10534..4cf0ebc 100644
+index 6a10534c0f..4cf0ebc4b6 100644
 --- a/crates/feature_flags/src/flags.rs
 +++ b/crates/feature_flags/src/flags.rs
 @@ -33,8 +33,10 @@ impl FeatureFlag for DiffReviewFeatureFlag {
@@ -2192,7 +2192,7 @@ index 6a10534..4cf0ebc 100644
  }
  register_feature_flag!(DiffReviewFeatureFlag);
 diff --git a/crates/git_ui/Cargo.toml b/crates/git_ui/Cargo.toml
-index b4b033a..dc8a4cb 100644
+index af52a9b989..555e23df02 100644
 --- a/crates/git_ui/Cargo.toml
 +++ b/crates/git_ui/Cargo.toml
 @@ -53,8 +53,10 @@ rand.workspace = true
@@ -2207,7 +2207,7 @@ index b4b033a..dc8a4cb 100644
  smallvec.workspace = true
  strum.workspace = true
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index 42cef4a..e807cda 100644
+index 42cef4a06d..e807cdaa0e 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -3,15 +3,17 @@ use crate::{
@@ -2558,7 +2558,7 @@ index 42cef4a..e807cda 100644
  }
  
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 3860cb2..5dfd1e0 100644
+index 3860cb24a9..5dfd1e05ad 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -2,10 +2,15 @@ use crate::{
@@ -4388,10 +4388,10 @@ index 3860cb2..5dfd1e0 100644
  fn text_request(prompt: String, model: &LanguageModel, cx: &App) -> LanguageModelRequest {
      LanguageModelRequest {
 diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
-index b6bce38..cef1c26 100644
+index 950ee02041..adcdca6c15 100644
 --- a/crates/git_ui/src/git_ui.rs
 +++ b/crates/git_ui/src/git_ui.rs
-@@ -56,6 +56,7 @@ pub mod picker_prompt;
+@@ -55,6 +55,7 @@ pub mod picker_prompt;
  pub mod project_diff;
  pub(crate) mod remote_output;
  pub mod repository_selector;
@@ -4400,7 +4400,7 @@ index b6bce38..cef1c26 100644
  pub mod solo_diff_view;
  pub mod staged_diff;
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index c757a94..5699fdb 100644
+index c757a949b9..5699fdb609 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
@@ -5134,7 +5134,7 @@ index c757a94..5699fdb 100644
      fn first_merge_request_iid_reads_the_list_and_rejects_an_empty_one() {
          let listed = r#"[{"iid": 1565, "web_url": "https://gitlab.com/x/-/merge_requests/1565"}]"#;
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 620c772..9aa9e13 100644
+index d73121c4eb..d9e812c526 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -55,6 +55,9 @@ actions!(
@@ -5144,10 +5144,10 @@ index 620c772..9aa9e13 100644
 +        /// Opens a new agent thread with the branch diff, the merge request,
 +        /// and the reading order in the message box, ready for a question.
 +        AskAboutDiff,
-         LeaderAndFollower,
          /// Compare with a specific branch
          CompareWithBranch,
-@@ -66,6 +69,21 @@ actions!(
+         /// Asks the commit message model for the order to read the diff's
+@@ -65,6 +68,21 @@ actions!(
          /// Posts the review comments as inline discussions on the open
          /// GitLab merge request of the current branch, through `glab`.
          PostReviewToGitLab,
@@ -5169,7 +5169,7 @@ index 620c772..9aa9e13 100644
      ]
  );
  
-@@ -335,11 +353,6 @@ impl ProjectDiff {
+@@ -305,11 +323,6 @@ impl ProjectDiff {
          self.diff.read(cx).calculate_changed_lines(cx)
      }
  
@@ -5181,7 +5181,7 @@ index 620c772..9aa9e13 100644
      /// Returns the splittable editor of the currently-shown diff view.
      pub fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
          self.diff.read(cx).editor().clone()
-@@ -632,11 +645,61 @@ impl ProjectDiff {
+@@ -602,11 +615,61 @@ impl ProjectDiff {
      fn post_review_to_gitlab(
          &mut self,
          _: &PostReviewToGitLab,
@@ -5245,7 +5245,7 @@ index 620c772..9aa9e13 100644
      }
  }
  
-@@ -647,6 +710,12 @@ impl Render for ProjectDiff {
+@@ -617,6 +680,12 @@ impl Render for ProjectDiff {
              .on_action(cx.listener(Self::suggest_review_order))
              .on_action(cx.listener(Self::clear_review_order))
              .on_action(cx.listener(Self::post_review_to_gitlab))
@@ -5258,7 +5258,7 @@ index 620c772..9aa9e13 100644
              .child(self.diff.clone())
      }
  }
-@@ -878,7 +947,11 @@ impl Render for ProjectDiffToolbar {
+@@ -848,7 +917,11 @@ impl Render for ProjectDiffToolbar {
          };
          let focus_handle = project_diff.focus_handle(cx);
          let button_states = project_diff.read(cx).button_states(cx);
@@ -5271,7 +5271,7 @@ index 620c772..9aa9e13 100644
  
          let (additions, deletions) = project_diff.read(cx).calculate_changed_lines(cx);
          let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
-@@ -1048,7 +1121,103 @@ impl Render for ProjectDiffToolbar {
+@@ -1018,7 +1091,103 @@ impl Render for ProjectDiffToolbar {
                              })),
                      )
              })
@@ -5375,7 +5375,7 @@ index 620c772..9aa9e13 100644
  }
  
  /// The toolbar button for the review order, with the action a click sends.
-@@ -2416,6 +2585,7 @@ mod tests {
+@@ -2386,6 +2555,7 @@ mod tests {
      async fn test_review_order_sorts_listed_files_first(cx: &mut TestAppContext) {
          use crate::review_order::{ReviewNote, ReviewOrder, ReviewOrderEntry};
          use git::repository::repo_path;
@@ -5383,7 +5383,7 @@ index 620c772..9aa9e13 100644
  
          init_test(cx);
  
-@@ -2475,6 +2645,29 @@ mod tests {
+@@ -2445,6 +2615,29 @@ mod tests {
                  notes: Vec::new(),
              },
          ]);
@@ -5413,7 +5413,7 @@ index 620c772..9aa9e13 100644
          diff.update_in(cx, |diff, window, cx| {
              diff.set_review_order(Some(Arc::new(order)), window, cx)
          });
-@@ -2484,6 +2677,24 @@ mod tests {
+@@ -2454,6 +2647,24 @@ mod tests {
          // Two file headers plus two notes.
          let blocks = diff.read_with(cx, |diff, cx| diff.review_order_block_count(cx));
          assert_eq!(blocks, 4);
@@ -5440,7 +5440,7 @@ index 620c772..9aa9e13 100644
          diff.update_in(cx, |diff, window, cx| {
 diff --git a/crates/git_ui/src/review_cache.rs b/crates/git_ui/src/review_cache.rs
 new file mode 100644
-index 0000000..34d591e
+index 0000000000..34d591e4a4
 --- /dev/null
 +++ b/crates/git_ui/src/review_cache.rs
 @@ -0,0 +1,151 @@
@@ -5596,7 +5596,7 @@ index 0000000..34d591e
 +    }
 +}
 diff --git a/crates/git_ui/src/review_notes_prompt.txt b/crates/git_ui/src/review_notes_prompt.txt
-index ac313c6..85bdc60 100644
+index ac313c6f64..85bdc60cd9 100644
 --- a/crates/git_ui/src/review_notes_prompt.txt
 +++ b/crates/git_ui/src/review_notes_prompt.txt
 @@ -5,6 +5,7 @@ Below is a list of the changed files, with their git status, line counts, and th
@@ -5608,7 +5608,7 @@ index ac313c6..85bdc60 100644
  - "line" is a line number shown on a "+" line of that file. Put the note on the first line of the part it describes.
  
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
-index 6d231d5..2c11bc8 100644
+index 6d231d5f9d..2c11bc881c 100644
 --- a/crates/git_ui/src/review_order.rs
 +++ b/crates/git_ui/src/review_order.rs
 @@ -75,6 +75,38 @@ impl ReviewOrder {
@@ -5985,7 +5985,7 @@ index 6d231d5..2c11bc8 100644
  
      #[test]
 diff --git a/crates/git_ui/src/review_order_prompt.txt b/crates/git_ui/src/review_order_prompt.txt
-index 8ab4b2c..2309fcf 100644
+index 8ab4b2c993..2309fcf5be 100644
 --- a/crates/git_ui/src/review_order_prompt.txt
 +++ b/crates/git_ui/src/review_order_prompt.txt
 @@ -3,7 +3,8 @@ You help a code reviewer read a diff in the best order.
@@ -6000,7 +6000,7 @@ index 8ab4b2c..2309fcf 100644
  - End with files a reviewer can skim: generated code, lock files, formatting, renames, and config.
 diff --git a/crates/git_ui/src/review_reply_prompt.txt b/crates/git_ui/src/review_reply_prompt.txt
 new file mode 100644
-index 0000000..4bd6460
+index 0000000000..4bd6460736
 --- /dev/null
 +++ b/crates/git_ui/src/review_reply_prompt.txt
 @@ -0,0 +1,10 @@
@@ -6016,7 +6016,7 @@ index 0000000..4bd6460
 +Reply with the message text only, no preamble.
 diff --git a/crates/git_ui/src/review_summary_prompt.txt b/crates/git_ui/src/review_summary_prompt.txt
 new file mode 100644
-index 0000000..2c938b8
+index 0000000000..2c938b8816
 --- /dev/null
 +++ b/crates/git_ui/src/review_summary_prompt.txt
 @@ -0,0 +1,11 @@
@@ -6032,10 +6032,10 @@ index 0000000..2c938b8
 +
 +Reply with the comment text only, no preamble.
 diff --git a/crates/zed_actions/src/lib.rs b/crates/zed_actions/src/lib.rs
-index 9712b95..7b5f640 100644
+index c6e640c3ae..d54045b381 100644
 --- a/crates/zed_actions/src/lib.rs
 +++ b/crates/zed_actions/src/lib.rs
-@@ -629,6 +629,25 @@ pub mod agent {
+@@ -627,6 +627,25 @@ pub mod agent {
          pub base_ref: SharedString,
      }
  

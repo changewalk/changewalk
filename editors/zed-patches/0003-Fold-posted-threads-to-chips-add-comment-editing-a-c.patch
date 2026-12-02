@@ -1,4 +1,4 @@
-From 3368bb72118f5680d4952bc8c613361180e894de Mon Sep 17 00:00:00 2001
+From dfb4eb98bd80669121c368f143a2c690489346d2 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Thu, 5 Nov 2026 15:46:56 +0000
 Subject: [PATCH 03/13] Fold posted threads to chips, add comment editing, a
@@ -18,7 +18,7 @@ Subject: [PATCH 03/13] Fold posted threads to chips, add comment editing, a
  10 files changed, 1105 insertions(+), 164 deletions(-)
 
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
-index 6889651..6ac6e94 100644
+index 5bbb1f2703..e2c2a3947c 100644
 --- a/assets/keymaps/default-macos.json
 +++ b/assets/keymaps/default-macos.json
 @@ -355,7 +355,7 @@
@@ -30,7 +30,7 @@ index 6889651..6ac6e94 100644
        "cmd-shift-enter": "agent::SendImmediately",
        "cmd-shift-alt-enter": "agent::SendNextQueuedMessage",
        "cmd-shift-backspace": "agent::RemoveFirstQueuedMessage",
-@@ -1179,6 +1179,22 @@
+@@ -1180,6 +1180,22 @@
        "cmd-alt-j": "git::ToggleMergeRequestDescription",
      },
    },
@@ -54,10 +54,10 @@ index 6889651..6ac6e94 100644
      "context": "CommitEditor > Editor",
      "use_key_equivalents": true,
 diff --git a/crates/agent_ui/src/message_editor.rs b/crates/agent_ui/src/message_editor.rs
-index ba660d3..dd8e01c 100644
+index 722767b647..84dcc0fcb9 100644
 --- a/crates/agent_ui/src/message_editor.rs
 +++ b/crates/agent_ui/src/message_editor.rs
-@@ -509,7 +509,9 @@ impl MessageEditor {
+@@ -527,7 +527,9 @@ impl MessageEditor {
              editor.set_show_completions_on_input(Some(true));
              editor.set_soft_wrap();
              editor.disable_mouse_wheel_zoom();
@@ -69,10 +69,10 @@ index ba660d3..dd8e01c 100644
                  min_entries_visible: 12,
                  max_entries_visible: 12,
 diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
-index feb9d0f..5c93c51 100644
+index 79037f9a6e..ed180026a7 100644
 --- a/crates/editor/src/editor.rs
 +++ b/crates/editor/src/editor.rs
-@@ -12739,6 +12739,13 @@ pub enum EditorEvent {
+@@ -12730,6 +12730,13 @@ pub enum EditorEvent {
          comment_id: usize,
          discussion_id: String,
      },
@@ -87,7 +87,7 @@ index feb9d0f..5c93c51 100644
          text: Arc<str>,
      },
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 42a73f3..e82e20d 100644
+index 587ff4b5ec..e89c12e0fe 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
 @@ -181,6 +181,8 @@ pub struct ReviewReply {
@@ -99,7 +99,7 @@ index 42a73f3..e82e20d 100644
      pub replies: Vec<ReviewReply>,
      pub resolved: bool,
      /// The one-based line the thread was opened on, when the diff no longer
-@@ -939,6 +941,7 @@ impl Editor {
+@@ -938,6 +940,7 @@ impl Editor {
          &mut self,
          id: usize,
          discussion_id: String,
@@ -107,7 +107,7 @@ index 42a73f3..e82e20d 100644
          window: &mut Window,
          cx: &mut Context<Self>,
      ) -> bool {
-@@ -947,6 +950,7 @@ impl Editor {
+@@ -946,6 +949,7 @@ impl Editor {
              |comment| {
                  comment.thread = Some(ReviewThread {
                      discussion_id,
@@ -115,7 +115,7 @@ index 42a73f3..e82e20d 100644
                      ..ReviewThread::default()
                  })
              },
-@@ -960,6 +964,7 @@ impl Editor {
+@@ -959,6 +963,7 @@ impl Editor {
      pub fn set_review_thread_state(
          &mut self,
          discussion_id: &str,
@@ -123,7 +123,7 @@ index 42a73f3..e82e20d 100644
          replies: Vec<ReviewReply>,
          resolved: bool,
          since_last_review: bool,
-@@ -979,6 +984,7 @@ impl Editor {
+@@ -978,6 +983,7 @@ impl Editor {
              },
              |comment| {
                  if let Some(thread) = comment.thread.as_mut() {
@@ -131,7 +131,7 @@ index 42a73f3..e82e20d 100644
                      thread.replies = replies;
                      thread.resolved = resolved;
                      thread.since_last_review = since_last_review;
-@@ -1796,19 +1802,38 @@ impl Editor {
+@@ -1794,19 +1800,38 @@ impl Editor {
          cx: &mut Context<Self>,
      ) -> bool {
          let markdown = parse_markdown(self, &new_comment, cx);
@@ -177,7 +177,7 @@ index 42a73f3..e82e20d 100644
      }
  
      /// Sets a comment's editing state.
-@@ -3753,6 +3778,20 @@ impl Editor {
+@@ -3738,6 +3763,20 @@ impl Editor {
              )
      }
  
@@ -198,7 +198,7 @@ index 42a73f3..e82e20d 100644
      fn render_comment_row(
          comment: StoredReviewComment,
          inline_editor: Option<Entity<Editor>>,
-@@ -3853,6 +3892,12 @@ impl Editor {
+@@ -3838,6 +3877,12 @@ impl Editor {
                  h_flex()
                      .gap_1()
                      .items_center()
@@ -211,7 +211,7 @@ index 42a73f3..e82e20d 100644
                      .when(since_last_review, |el| {
                          el.child(
                              Label::new("New since your review")
-@@ -3938,9 +3983,33 @@ impl Editor {
+@@ -3923,9 +3968,33 @@ impl Editor {
                      )
                      .into_any_element()
              } else {
@@ -249,7 +249,7 @@ index 42a73f3..e82e20d 100644
              });
  
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index e807cda..b373109 100644
+index e807cdaa0e..b37310972c 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -4,10 +4,11 @@ use crate::{
@@ -382,7 +382,7 @@ index e807cda..b373109 100644
                  cx,
              ))
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 5dfd1e0..92825a4 100644
+index 5dfd1e05ad..92825a4a78 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -8,9 +8,10 @@ use crate::{
@@ -1270,7 +1270,7 @@ index 5dfd1e0..92825a4 100644
  async fn complete_text(
      provider: Arc<dyn LanguageModelProvider>,
 diff --git a/crates/git_ui/src/gitlab_review.rs b/crates/git_ui/src/gitlab_review.rs
-index 5699fdb..749135a 100644
+index 5699fdb609..749135a27c 100644
 --- a/crates/git_ui/src/gitlab_review.rs
 +++ b/crates/git_ui/src/gitlab_review.rs
 @@ -134,13 +134,29 @@ pub fn merge_request_from_file(file: &Path) -> Result<MergeRequest> {
@@ -1449,7 +1449,7 @@ index 5699fdb..749135a 100644
                          body: "Removed".into(),
                      }],
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 9aa9e13..ef7e3f5 100644
+index d9e812c526..6741743117 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
 @@ -31,7 +31,7 @@ use serde::Deserialize;
@@ -1461,7 +1461,7 @@ index 9aa9e13..ef7e3f5 100644
  use workspace::{
      ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
      Workspace,
-@@ -78,6 +78,10 @@ actions!(
+@@ -77,6 +77,10 @@ actions!(
          ApproveMergeRequest,
          /// Folds the merge request description above the diff, or unfolds it.
          ToggleMergeRequestDescription,
@@ -1472,7 +1472,7 @@ index 9aa9e13..ef7e3f5 100644
          /// Records the current tip of the branch as reviewed, so the next
          /// visit can show only what changed since.
          MarkReviewed,
-@@ -93,6 +97,14 @@ actions!(
+@@ -92,6 +96,14 @@ actions!(
  #[action(namespace = git, name = "DiffBranch", deprecated_aliases = ["git::BranchDiff"])]
  pub(crate) struct DeployBranchDiff;
  
@@ -1487,7 +1487,7 @@ index 9aa9e13..ef7e3f5 100644
  pub struct ProjectDiff {
      project: Entity<Project>,
      workspace: WeakEntity<Workspace>,
-@@ -692,6 +704,37 @@ impl ProjectDiff {
+@@ -662,6 +674,37 @@ impl ProjectDiff {
              .update(cx, |diff, cx| diff.toggle_merge_request_description(cx));
      }
  
@@ -1525,7 +1525,7 @@ index 9aa9e13..ef7e3f5 100644
      fn toggle_changes_since_review(
          &mut self,
          _: &ToggleChangesSinceReview,
-@@ -716,6 +759,9 @@ impl Render for ProjectDiff {
+@@ -686,6 +729,9 @@ impl Render for ProjectDiff {
              .on_action(cx.listener(Self::mark_reviewed))
              .on_action(cx.listener(Self::toggle_merge_request_description))
              .on_action(cx.listener(Self::toggle_changes_since_review))
@@ -1535,7 +1535,7 @@ index 9aa9e13..ef7e3f5 100644
              .child(self.diff.clone())
      }
  }
-@@ -1122,7 +1168,7 @@ impl Render for ProjectDiffToolbar {
+@@ -1092,7 +1138,7 @@ impl Render for ProjectDiffToolbar {
                      )
              })
              .children(render_review_buttons(
@@ -1544,7 +1544,7 @@ index 9aa9e13..ef7e3f5 100644
                  &focus_handle,
                  cx,
              ))
-@@ -1133,14 +1179,80 @@ impl Render for ProjectDiffToolbar {
+@@ -1103,14 +1149,80 @@ impl Render for ProjectDiffToolbar {
  /// commit last reviewed when the branch has moved on since, and one that
  /// finishes the review.
  pub(crate) fn render_review_buttons(
@@ -1628,7 +1628,7 @@ index 9aa9e13..ef7e3f5 100644
      if let Some((review, showing)) = diff.changes_since_review(cx) {
          let short_sha: String = review.head_sha.chars().take(7).collect();
          let (label, tooltip) = if showing {
-@@ -2674,9 +2786,10 @@ mod tests {
+@@ -2644,9 +2756,10 @@ mod tests {
          cx.run_until_parked();
          let paths = diff.read_with(cx, |diff, cx| diff.excerpt_file_paths(cx));
          assert_eq!(paths, vec!["c.rs", "a.rs", "b.rs"]);
@@ -1642,7 +1642,7 @@ index 9aa9e13..ef7e3f5 100644
              let snapshot = editor.buffer().read(cx).snapshot(cx);
              editor
 diff --git a/crates/git_ui/src/review_notes_prompt.txt b/crates/git_ui/src/review_notes_prompt.txt
-index 85bdc60..6fce48c 100644
+index 85bdc60cd9..6fce48c485 100644
 --- a/crates/git_ui/src/review_notes_prompt.txt
 +++ b/crates/git_ui/src/review_notes_prompt.txt
 @@ -8,6 +8,7 @@ Rules for the notes:
@@ -1654,7 +1654,7 @@ index 85bdc60..6fce48c 100644
  Reply with a JSON array only, no prose before or after it. Each element has two fields: "path", copied exactly from the list, and "notes", an array of objects with "line" and "note". Leave out files with no notes.
  
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
-index 2c11bc8..443d339 100644
+index 2c11bc881c..443d339a0a 100644
 --- a/crates/git_ui/src/review_order.rs
 +++ b/crates/git_ui/src/review_order.rs
 @@ -107,6 +107,19 @@ impl ReviewOrder {

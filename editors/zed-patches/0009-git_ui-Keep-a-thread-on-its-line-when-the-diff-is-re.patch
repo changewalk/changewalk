@@ -1,4 +1,4 @@
-From 47c770a1458502a75dc645d58a94d135b9421c1f Mon Sep 17 00:00:00 2001
+From 0fcf56a790d00b7a1f0d728032d7753af8984303 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Wed, 11 Nov 2026 17:35:28 +0000
 Subject: [PATCH 09/13] git_ui: Keep a thread on its line when the diff is
@@ -27,10 +27,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  3 files changed, 172 insertions(+), 19 deletions(-)
 
 diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
-index 588d8aa..6a0b891 100644
+index a228645134..73bbfe8c96 100644
 --- a/crates/editor/src/git.rs
 +++ b/crates/editor/src/git.rs
-@@ -1315,11 +1315,12 @@ impl Editor {
+@@ -1314,11 +1314,12 @@ impl Editor {
          cx: &mut Context<Self>,
      ) -> Vec<ReviewCommentRecord> {
          let snapshot = self.buffer.read(cx).snapshot(cx);
@@ -49,7 +49,7 @@ index 588d8aa..6a0b891 100644
          let records: Vec<ReviewCommentRecord> = self
              .stored_review_comments
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 04f264b..4d66f4d 100644
+index 04f264ba6e..4d66f4d4a2 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -2846,8 +2846,8 @@ impl DiffMultibuffer {
@@ -162,10 +162,10 @@ index 04f264b..4d66f4d 100644
          .anchor_in_excerpt(buffer.anchor_before(Point::new(end_row, buffer.line_len(end_row))))?;
      Some(start..end)
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index 70aadb8..ee528b9 100644
+index 9b9da958f7..8dd16eee4e 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
-@@ -2721,6 +2721,120 @@ mod tests {
+@@ -2691,6 +2691,120 @@ mod tests {
          assert_eq!(paths, vec!["lib/foo.rs", "src/foo.rs", "m.rs"]);
      }
  
@@ -286,7 +286,7 @@ index 70aadb8..ee528b9 100644
      #[gpui::test]
      async fn test_review_order_sorts_listed_files_first(cx: &mut TestAppContext) {
          use crate::review_order::{ReviewNote, ReviewOrder, ReviewOrderEntry};
-@@ -2818,15 +2932,19 @@ mod tests {
+@@ -2788,15 +2902,19 @@ mod tests {
          // sit right under its header and are left out.
          let blocks = diff.read_with(cx, |diff, cx| diff.review_order_block_count(cx));
          assert_eq!(blocks, 2);
@@ -307,7 +307,7 @@ index 70aadb8..ee528b9 100644
                          comment.text,
                      )
                  })
-@@ -2834,7 +2952,11 @@ mod tests {
+@@ -2804,7 +2922,11 @@ mod tests {
          });
          assert_eq!(
              comments,

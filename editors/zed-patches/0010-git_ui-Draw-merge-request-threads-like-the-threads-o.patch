@@ -1,4 +1,4 @@
-From d06da81254eaedc809be2679ca0e15e654edeee8 Mon Sep 17 00:00:00 2001
+From 8c3a75c883ff602ccee4477da8812dacf2033a69 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Sat, 14 Nov 2026 15:24:14 +0000
 Subject: [PATCH 10/13] git_ui: Draw merge request threads like the threads on
@@ -28,7 +28,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  create mode 100644 crates/git_ui/src/review_general_reply_prompt.txt
 
 diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
-index d00cd98..1b5a37d 100644
+index d00cd98969..1b5a37d112 100644
 --- a/crates/git_ui/src/branch_diff.rs
 +++ b/crates/git_ui/src/branch_diff.rs
 @@ -1621,8 +1621,9 @@ mod tests {
@@ -93,7 +93,7 @@ index d00cd98..1b5a37d 100644
          // A refresh brings a reply and keeps the thread open; the thread
          // GitLab no longer lists goes.
 diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
-index 4d66f4d..25d385a 100644
+index 4d66f4d4a2..25d385acce 100644
 --- a/crates/git_ui/src/diff_multibuffer.rs
 +++ b/crates/git_ui/src/diff_multibuffer.rs
 @@ -9,9 +9,9 @@ use crate::{
@@ -933,10 +933,10 @@ index 4d66f4d..25d385a 100644
              return;
          };
 diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
-index ee528b9..18bafc2 100644
+index 8dd16eee4e..5425c91931 100644
 --- a/crates/git_ui/src/project_diff.rs
 +++ b/crates/git_ui/src/project_diff.rs
-@@ -1197,6 +1197,35 @@ impl Render for ProjectDiffToolbar {
+@@ -1167,6 +1167,35 @@ impl Render for ProjectDiffToolbar {
      }
  }
  
@@ -972,7 +972,7 @@ index ee528b9..18bafc2 100644
  /// The buttons that need a merge request: one that diffs against the
  /// commit last reviewed when the branch has moved on since, and one that
  /// finishes the review.
-@@ -1207,44 +1236,73 @@ pub(crate) fn render_review_buttons(
+@@ -1177,44 +1206,73 @@ pub(crate) fn render_review_buttons(
  ) -> Vec<AnyElement> {
      let diff = diff_entity.read(cx);
      let mut buttons = Vec::new();
@@ -1067,7 +1067,7 @@ index ee528b9..18bafc2 100644
                              let diff = diff_for_menu.clone();
                              menu = menu.entry(label, None, move |window, cx| {
                                  diff.update(cx, |diff, cx| {
-@@ -2721,6 +2779,29 @@ mod tests {
+@@ -2691,6 +2749,29 @@ mod tests {
          assert_eq!(paths, vec!["lib/foo.rs", "src/foo.rs", "m.rs"]);
      }
  
@@ -1099,7 +1099,7 @@ index ee528b9..18bafc2 100644
      /// reading its place off the screen there gives a line of the old file,
 diff --git a/crates/git_ui/src/review_general_reply_prompt.txt b/crates/git_ui/src/review_general_reply_prompt.txt
 new file mode 100644
-index 0000000..c121cd1
+index 0000000000..c121cd170d
 --- /dev/null
 +++ b/crates/git_ui/src/review_general_reply_prompt.txt
 @@ -0,0 +1,9 @@
@@ -1113,7 +1113,7 @@ index 0000000..c121cd1
 +
 +Reply with the message text only, no preamble.
 diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
-index 443d339..c6719fe 100644
+index 443d339a0a..c6719fe10a 100644
 --- a/crates/git_ui/src/review_order.rs
 +++ b/crates/git_ui/src/review_order.rs
 @@ -452,6 +452,24 @@ pub(crate) fn build_reply_prompt(

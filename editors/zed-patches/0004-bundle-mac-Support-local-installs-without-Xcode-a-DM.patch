@@ -1,4 +1,4 @@
-From 96d3c984f8b7a94f204b1b84897dd15503f3ca31 Mon Sep 17 00:00:00 2001
+From d2d9db19ae35cbc6a6732aaa371be230cb653466 Mon Sep 17 00:00:00 2001
 From: Jack Walters <jackwalterswork@gmail.com>
 Date: Fri, 6 Nov 2026 11:21:55 +0000
 Subject: [PATCH 04/13] bundle-mac: Support local installs without Xcode, a
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  1 file changed, 18 insertions(+), 6 deletions(-)
 
 diff --git a/script/bundle-mac b/script/bundle-mac
-index 1eddc22..a92ea86 100755
+index 1eddc22775..a92ea86b6b 100755
 --- a/script/bundle-mac
 +++ b/script/bundle-mac
 @@ -105,6 +105,13 @@ script/generate-licenses
