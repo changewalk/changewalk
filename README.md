@@ -23,8 +23,7 @@ and the description beside the files.
 ## Install
 
 ```sh
-brew install changewalk/tap/changewalk                        # Homebrew tap
-# or the install script from the latest release:
+# Install script from the latest release:
 curl -LsSf https://github.com/changewalk/changewalk/releases/latest/download/changewalk-installer.sh | sh
 # or from source (any commit):
 cargo install --git https://github.com/changewalk/changewalk changewalk
