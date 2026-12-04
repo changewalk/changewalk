@@ -1,7 +1,7 @@
-From 99ce501df56969741966064112cd1aeeced4532a Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From 28c47bfb0ef967008ad4eaa635954237acbaf43b Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 15:24:14 +0000
-Subject: [PATCH 10/13] git_ui: Draw merge request threads like the threads on
+Subject: [PATCH 10/15] git_ui: Draw merge request threads like the threads on
  lines
 
 A thread on the merge request itself had its own look, with Reply and
@@ -1171,5 +1171,5 @@ index 443d339a0a..c6719fe10a 100644
      fn the_description_order_pins_its_files_first_with_the_authors_reasons() {
          let known: Vec<RepoPath> = [
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

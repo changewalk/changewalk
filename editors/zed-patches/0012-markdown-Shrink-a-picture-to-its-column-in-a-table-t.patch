@@ -1,7 +1,7 @@
-From 56321bc33d03c85420eecabc76fb767aa9e6a67a Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From 16c0b4544befe1bfdfae59bf1141bad2df00114e Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:43:58 +0000
-Subject: [PATCH 12/13] markdown: Shrink a picture to its column in a table
+Subject: [PATCH 12/15] markdown: Shrink a picture to its column in a table
  that fits its container
 
 A table told to fit its container gives each column a share of the
@@ -222,5 +222,5 @@ index 599dc1e231..20383ecbf2 100644
      fn test_collect_image_alt_text() {
          let alt_text = |markdown: &str| {
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

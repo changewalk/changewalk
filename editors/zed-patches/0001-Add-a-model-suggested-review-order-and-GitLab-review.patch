@@ -1,7 +1,7 @@
-From d0beb476e9630a9f0d3dcd042123e9ef8014f12b Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From 38528425e86c3b6fa455f140c24d4a1d5dc5a090 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Thu, 15 Oct 2026 11:34:36 +0100
-Subject: [PATCH 01/13] Add a model-suggested review order and GitLab review
+Subject: [PATCH 01/15] Add a model-suggested review order and GitLab review
  flow
 
 ---
@@ -2738,5 +2738,5 @@ index 5bd23af02d..a3bdc18b8b 100644
      fn test_parse_git_commit_url(cx: &mut TestAppContext) {
          let _app_state = init_test(cx);
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

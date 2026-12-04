@@ -1,7 +1,8 @@
 // The hand-off the CLI writes before it launches the editor: the change in
-// GitLab's shape (see the Rust `MergeRequest` in `cli/src/forge.rs`), plus a
-// `review` field with the model's reading order and notes when the CLI has
-// them. Only the fields the extension reads are declared here.
+// GitLab's shape (see the Rust `MergeRequest` in `cli/src/forge.rs`), the
+// hand-off's `schema`, the `cli` to call back, and a `review` with the
+// model's reading order and notes, null when the CLI has none. See
+// docs/design/engine.md. Only the fields the extension reads are declared.
 
 import { promises as fs } from "fs";
 
@@ -40,7 +41,15 @@ export interface ReviewPayload {
   summary?: string;
 }
 
+/** The hand-off schemas this extension reads. */
+export const KNOWN_SCHEMAS = [1];
+
 export interface Handoff {
+  /** The hand-off's version; see `checkSchema`. */
+  schema: number;
+  /** The changewalk binary that wrote the hand-off, as an absolute path:
+   *  an editor started from the Dock does not get the shell's PATH. */
+  cli?: string;
   iid: number;
   title: string;
   description?: string | null;
@@ -61,7 +70,7 @@ export interface Handoff {
   user_has_approved?: boolean;
   /** Present on a single change; the commits the diff is between. */
   diff_refs?: DiffRefs | null;
-  review?: ReviewPayload;
+  review?: ReviewPayload | null;
 }
 
 /** `!1628` on GitLab, `#1628` on GitHub, as each host writes a number.
@@ -74,7 +83,28 @@ export function changeNumber(handoff: Handoff): string {
   return `${prefix}${handoff.iid}`;
 }
 
+/** Why this extension cannot read a hand-off of `schema`, saying which side
+ *  to update; undefined when it can. */
+export function schemaProblem(schema: unknown): string | undefined {
+  if (typeof schema === "number" && KNOWN_SCHEMAS.includes(schema)) {
+    return undefined;
+  }
+  if (schema === undefined || schema === null) {
+    return "This hand-off was written by an older changewalk CLI. Update the CLI, then open the review again.";
+  }
+  return (
+    `This hand-off uses schema ${String(schema)}; this extension reads schema ${KNOWN_SCHEMAS.join(", ")}. ` +
+    "Update the changewalk extension, then open the review again."
+  );
+}
+
+/** Reads a hand-off, refusing one whose schema this extension does not know. */
 export async function readHandoff(file: string): Promise<Handoff> {
   const text = await fs.readFile(file, "utf8");
-  return JSON.parse(text) as Handoff;
+  const raw = JSON.parse(text) as Partial<Handoff>;
+  const problem = schemaProblem(raw.schema);
+  if (problem) {
+    throw new Error(problem);
+  }
+  return raw as Handoff;
 }

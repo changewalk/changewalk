@@ -1,7 +1,7 @@
-From 9776e2b1d5ccd69b0a34fc8d20f8281d8136d0ab Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From d67f56b4618bceb3822953cbd5b7cbb4587d5a26 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Thu, 5 Nov 2026 15:46:56 +0000
-Subject: [PATCH 03/13] Fold posted threads to chips, add comment editing, a
+Subject: [PATCH 03/15] Fold posted threads to chips, add comment editing, a
  comments menu, streamed notes, cached-order fast path and squash-safe bases
 
 ---
@@ -1935,5 +1935,5 @@ index 2c11bc881c..443d339a0a 100644
      fn a_description_without_an_order_pins_nothing() {
          let known = vec![RepoPath::new("a.rs").unwrap()];
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

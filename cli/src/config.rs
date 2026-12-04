@@ -40,11 +40,12 @@ impl Ide {
     }
 
     /// The URL scheme the editor registers, which `open` hands the review
-    /// URL to. The VS Code extension handles whichever of `vscode` and
-    /// `cursor` launched it.
+    /// URL to. changewalk's Zed registers its own scheme, so a review never
+    /// lands in a stock Zed beside it. The VS Code extension handles
+    /// whichever of `vscode` and `cursor` launched it.
     pub fn url_scheme(self) -> &'static str {
         match self {
-            Ide::Zed => "zed",
+            Ide::Zed => "zed-changewalk",
             Ide::VsCode => "vscode",
             Ide::Cursor => "cursor",
         }
@@ -60,9 +61,8 @@ impl Ide {
         }
     }
 
-    /// Zed runs the review inside the editor and so wants the model key and
-    /// its own order cache; VS Code and Cursor are thin clients the CLI
-    /// feeds, so they want neither.
+    /// Zed draws the review as it streams in, calling the CLI as a child;
+    /// VS Code and Cursor are given the review made at launch.
     pub fn runs_review_in_editor(self) -> bool {
         matches!(self, Ide::Zed)
     }
@@ -77,11 +77,14 @@ impl Ide {
         format!("{}://{}?{query}", self.url_scheme(), self.review_path())
     }
 
-    /// Where the app usually is, most specific build first, so a
-    /// development build is preferred over a released one.
+    /// Where the app usually is, most specific build first: changewalk's
+    /// own Zed, where `script/build-zed.sh` installs it, then a development
+    /// build, then a released one.
     pub fn app_candidates(self) -> &'static [&'static str] {
         match self {
             Ide::Zed => &[
+                "~/Applications/Zed changewalk.app",
+                "/Applications/Zed changewalk.app",
                 "~/Applications/Zed Dev.app",
                 "/Applications/Zed Dev.app",
                 "~/Applications/Zed.app",
@@ -250,5 +253,29 @@ mod tests {
         assert_eq!(Config::reset_at(&file).unwrap(), None);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// changewalk's own Zed is looked for first, and reviews go to its own
+    /// scheme so a stock Zed beside it never takes them.
+    #[test]
+    fn zed_reviews_go_to_changewalks_own_zed() {
+        let candidates = Ide::Zed.app_candidates();
+        assert_eq!(
+            &candidates[..2],
+            [
+                "~/Applications/Zed changewalk.app",
+                "/Applications/Zed changewalk.app"
+            ]
+        );
+        assert!(candidates.contains(&"/Applications/Zed.app"));
+        assert_eq!(
+            Ide::Zed.review_url(&[("repo", "/a b".into())]),
+            "zed-changewalk://git/review?repo=%2Fa%20b"
+        );
+        assert!(
+            Ide::VsCode
+                .review_url(&[])
+                .starts_with("vscode://changewalk.changewalk/review")
+        );
     }
 }

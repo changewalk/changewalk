@@ -1,7 +1,7 @@
-From f97c7f8b0f957c56777c9af679113b76fdad87e8 Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From de4e387b69390922c54191dbe772f3da7b1544bb Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 17:50:38 +0000
-Subject: [PATCH 05/13] git_ui: Leave n alone in review comment boxes, show
+Subject: [PATCH 05/15] git_ui: Leave n alone in review comment boxes, show
  verdicts as they happen
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -181,5 +181,5 @@ index 6741743117..2a41df01e7 100644
          buttons.push(
              Button::new("approve-merge-request", label)
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

@@ -1,7 +1,7 @@
-From 3409bc9812b4917870a2d9695cdeeee6c00a2c77 Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From ba41753d0d71695a9ecd6a6f92b5098ecb816ef0 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Wed, 11 Nov 2026 16:50:56 +0000
-Subject: [PATCH 07/13] git_ui: Show and start threads on the merge request
+Subject: [PATCH 07/15] git_ui: Show and start threads on the merge request
  itself
 
 A thread with no position on the diff was dropped when the threads were
@@ -1649,5 +1649,5 @@ index 2a41df01e7..9b9da958f7 100644
              .on_action(cx.listener(Self::mark_reviewed))
              .on_action(cx.listener(Self::toggle_merge_request_description))
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

@@ -1,13 +1,12 @@
-From 0890f1354021e17f3b8e1eded2949312bc601a85 Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From e38c8d8d3183b30f6a2bbb708323ab5e642e41b7 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Tue, 27 Oct 2026 17:55:06 +0000
-Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
+Subject: [PATCH 02/15] Add thread replies, verdicts, a primed ask thread and
  an order cache to the review flow
 
 ---
  Cargo.lock                                  |    2 +
  Cargo.toml                                  |    1 +
- README.md                                   |    2 +
  assets/keymaps/default-macos.json           |    1 +
  crates/agent_ui/src/agent_panel.rs          |   59 +-
  crates/agent_ui/src/agent_ui.rs             |    4 +
@@ -30,7 +29,7 @@ Subject: [PATCH 02/13] Add thread replies, verdicts, a primed ask thread and
  crates/git_ui/src/review_reply_prompt.txt   |   10 +
  crates/git_ui/src/review_summary_prompt.txt |   11 +
  crates/zed_actions/src/lib.rs               |   19 +
- 25 files changed, 4427 insertions(+), 335 deletions(-)
+ 24 files changed, 4425 insertions(+), 335 deletions(-)
  create mode 100644 crates/git_ui/src/review_cache.rs
  create mode 100644 crates/git_ui/src/review_reply_prompt.txt
  create mode 100644 crates/git_ui/src/review_summary_prompt.txt
@@ -67,16 +66,6 @@ index a58ed4d13a..41a16362e0 100644
  sha2 = "0.10"
  shellexpand = "3.1"
  shlex = "2.0"
-diff --git a/README.md b/README.md
-index 9f641fb384..8d7ccd1d09 100644
---- a/README.md
-+++ b/README.md
-@@ -1,3 +1,5 @@
-+> [!IMPORTANT]
-+> Remove this line to confirm you've reviewed this PR before submitting.
- # Zed
- 
- [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
 diff --git a/assets/keymaps/default-macos.json b/assets/keymaps/default-macos.json
 index 11f2cedba0..5bbb1f2703 100644
 --- a/assets/keymaps/default-macos.json
@@ -6062,5 +6051,5 @@ index c6e640c3ae..d54045b381 100644
      #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
      pub struct ConflictContent {
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

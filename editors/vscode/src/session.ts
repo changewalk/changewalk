@@ -1,17 +1,15 @@
 // One open review in the editor: the comment threads on the diff, the drafts
 // a reviewer is writing, the verdict, and the description panel. Everything
-// is read from and written to GitLab through glab, as the Zed fork does.
+// is read from and written to the host through the changewalk CLI.
 
 import * as vscode from "vscode";
 import { promises as fs } from "fs";
 import * as path from "path";
 import { randomBytes } from "crypto";
 import { Handoff, OrderedFile, changeNumber } from "./handoff";
-import * as gl from "./gitlab";
-import { Draft, RemoteNote, RemoteThread, errorText } from "./gitlab";
+import { Draft, RelatedIssue, RemoteNote, RemoteThread, ReviewerState, errorText, uploadKeyOf } from "./engine";
 import { ReviewBackend, makeBackend } from "./backend";
 import { DescriptionModel, descriptionHtml } from "./description";
-import { loadFileOnGitLab } from "./review";
 
 /** The commit the reviewer last marked as reviewed, per merge request. */
 export interface LastReview {
@@ -22,6 +20,8 @@ export interface LastReview {
 export interface SessionOptions {
   context: vscode.ExtensionContext;
   handoff: Handoff;
+  /** The hand-off file, which every call to the CLI names. */
+  handoffFile: string;
   /** The clone the change is checked out in. */
   repo: string;
   /** The reading order, with notes, as the CLI sent it. */
@@ -58,14 +58,16 @@ export class ReviewSession implements vscode.Disposable {
     changeThreads: [] as RemoteThread[],
     approvedBy: [] as string[],
     userHasApproved: false,
-    reviewer: undefined as gl.ReviewerState | undefined,
-    related: [] as gl.RelatedIssue[],
+    reviewer: undefined as ReviewerState | undefined,
+    related: [] as RelatedIssue[],
     errors: [] as string[],
+    /** Every upload the description shows, fetched or not, by key. */
+    uploadKeys: new Set<string>(),
     images: new Map<string, string>(),
   };
 
   constructor(private readonly options: SessionOptions) {
-    this.backend = makeBackend(options.repo, options.handoff);
+    this.backend = makeBackend(options.repo, options.handoff, options.handoffFile);
     this.fileSet = new Set(options.files);
     this.storage = vscode.Uri.joinPath(options.context.globalStorageUri, "pictures");
     this.controller = vscode.comments.createCommentController("changewalk", "changewalk review");
@@ -175,7 +177,7 @@ export class ReviewSession implements vscode.Disposable {
 
   /** Edits one of the user's posted comments. Only comments GitLab holds can be edited. */
   async editComment(comment: vscode.Comment): Promise<void> {
-    const match = /^remote:([^:]+):(\d+)$/.exec(String(comment.contextValue ?? ""));
+    const match = /^remote:(.+):(\d+)$/.exec(String(comment.contextValue ?? ""));
     if (!match) {
       throw new Error("only a posted comment can be edited");
     }
@@ -190,9 +192,8 @@ export class ReviewSession implements vscode.Disposable {
 
   /** Posts the drafts, then the summary, then the verdict, as the Zed fork's review does. */
   async postReview(): Promise<void> {
-    const { handoff, repo } = this.options;
-    const refs = handoff.diff_refs;
-    if (!refs) {
+    const { handoff } = this.options;
+    if (!handoff.diff_refs) {
       throw new Error("the change has no diff refs yet; is the branch pushed?");
     }
     const pick = await vscode.window.showQuickPick<vscode.QuickPickItem & { verdict: Verdict }>(
@@ -212,9 +213,7 @@ export class ReviewSession implements vscode.Disposable {
     }
 
     const entries = [...this.drafts.entries()];
-    const result = await this.backend.postDrafts(refs, entries.map(([, draft]) => draft), (file) =>
-      loadFileOnGitLab(repo, refs, file),
-    );
+    const result = await this.backend.postDrafts(entries.map(([, draft]) => draft));
     for (const [thread, draft] of entries) {
       if (result.posted.includes(draft.id)) {
         this.drafts.delete(thread);
@@ -417,9 +416,11 @@ export class ReviewSession implements vscode.Disposable {
   }
 
   private imageSrc(link: string): string | undefined {
-    const upload = this.backend.uploadFromLink(link);
-    if (upload) {
-      return this.model.images.get(uploadKey(upload));
+    // A picture the host holds behind a login is drawn from its fetched
+    // copy, or stays as its link text; any other https picture loads as is.
+    const key = uploadKeyOf(link);
+    if (key && this.model.uploadKeys.has(key)) {
+      return this.model.images.get(key);
     }
     return /^https?:\/\//.test(link) ? link : undefined;
   }
@@ -427,29 +428,28 @@ export class ReviewSession implements vscode.Disposable {
   /** Fetches the pictures the description links to, once, and keeps them for a while. */
   private async loadPictures(): Promise<void> {
     this.imagesLoaded = true;
-    const description = this.options.handoff.description ?? "";
-    const uploads = this.backend.imageUploads(description);
-    if (uploads.length === 0 || !this.panel) {
+    const uploads = await this.settle("the description's pictures", this.backend.imageUploads());
+    for (const upload of uploads ?? []) {
+      this.model.uploadKeys.add(upload.key);
+    }
+    if (!uploads || uploads.length === 0 || !this.panel) {
       return;
     }
     await fs.mkdir(this.storage.fsPath, { recursive: true });
     await pruneOlderThan(this.storage.fsPath, PICTURE_DAYS);
     for (const upload of uploads) {
-      const file = path.join(this.storage.fsPath, this.backend.uploadCacheName(upload));
+      const file = path.join(this.storage.fsPath, upload.cacheName);
       try {
         await fs.access(file);
       } catch {
         try {
-          const bytes = await this.backend.fetchUpload(upload);
-          const partial = `${file}.part`;
-          await fs.writeFile(partial, bytes);
-          await fs.rename(partial, file);
+          await this.backend.fetchUpload(upload, file);
         } catch (error) {
           this.model.errors.push(`Picture ${upload.fileName} did not load: ${errorText(error)}`);
           continue;
         }
       }
-      this.model.images.set(uploadKey(upload), this.panel.webview.asWebviewUri(vscode.Uri.file(file)).toString());
+      this.model.images.set(upload.key, this.panel.webview.asWebviewUri(vscode.Uri.file(file)).toString());
     }
   }
 
@@ -484,10 +484,6 @@ export class ReviewSession implements vscode.Disposable {
 
 function lineRange(start: number, end: number): vscode.Range {
   return new vscode.Range(start - 1, 0, Math.max(end, start) - 1, 0);
-}
-
-function uploadKey(upload: gl.Upload): string {
-  return `/uploads/${upload.secret}/${upload.fileName}`;
 }
 
 async function pruneOlderThan(dir: string, days: number): Promise<void> {

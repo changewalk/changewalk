@@ -40,6 +40,7 @@ function makeFixture(): { repo: string; handoff: string } {
   fs.writeFileSync(
     handoff,
     JSON.stringify({
+      schema: 1,
       iid: 42,
       title: "A change",
       description: "A test review.",

@@ -1,71 +1,30 @@
-//! Warms Zed's review order cache for the merge requests at the top of
-//! the list, so opening one shows its reading order at once instead of
-//! waiting for the model.
+//! The reading order and notes of a change: the prompts, the file
+//! excerpts, the parsing, and the cache, keyed by clone, base, and commit.
+//! This is the only place they are made; every editor reads them from the
+//! hand-off or from `changewalk review` (see `docs/design/engine.md`).
 //!
-//! This mirrors what the Zed fork does when it has no cached order: the
-//! same prompts, the same file excerpts, the same parsing, and the same
-//! cache file, keyed by clone, base, and commit. The prompt files are
-//! copies of the fork's; keep them in step.
+//! The picker warms the cache for the changes at the top of the list, so
+//! opening one shows its reading order at once instead of waiting for the
+//! model.
 
 use crate::forge::{MergeRequest, Project, git};
 use crate::launch;
-use anyhow::{Context as _, Result, anyhow, bail};
+use crate::model::{self, ModelAccess};
+use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest as _, Sha1};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    io::{Read as _, Write as _},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 const ORDER_EXCERPT_BYTES_PER_FILE: usize = 800;
 const ORDER_EXCERPT_BYTES_TOTAL: usize = 16_000;
 const MAX_EXCERPT_BYTES_PER_FILE: usize = 6_000;
 const MAX_EXCERPT_BYTES_TOTAL: usize = 60_000;
-const MAX_CONTEXT_BYTES: usize = 6_000;
+pub(crate) const MAX_CONTEXT_BYTES: usize = 6_000;
 const MAX_NOTES_PER_FILE: usize = 3;
-
-/// The models the fork's defaults amount to; override with
-/// `CHANGEWALK_ORDER_MODEL` and `CHANGEWALK_NOTES_MODEL`.
-const DEFAULT_ORDER_MODEL: &str = "claude-sonnet-5-5";
-const DEFAULT_NOTES_MODEL: &str = "claude-sonnet-5-5";
-
-/// How long one model reply may take.
-const ASK_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// How the model is reached.
-enum ModelAccess {
-    /// The Anthropic API, billed to this key.
-    ApiKey(String),
-    /// The `claude` command (Claude Code) at this path, billed to the
-    /// account it is signed in with. It needs no key.
-    ClaudeCli(PathBuf),
-}
-
-impl ModelAccess {
-    /// The key when `ANTHROPIC_API_KEY` is set, else the `claude` command
-    /// when it is on the PATH. The key comes first because `claude` itself
-    /// puts it first.
-    fn find() -> Option<Self> {
-        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
-            && !api_key.is_empty()
-        {
-            return Some(Self::ApiKey(api_key));
-        }
-        claude_on_path().map(Self::ClaudeCli)
-    }
-}
-
-/// The `claude` command, when the PATH has one.
-fn claude_on_path() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("claude"))
-        .find(|candidate| candidate.is_file())
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Note {
@@ -85,13 +44,10 @@ struct CachedOrder {
     entries: Vec<Entry>,
 }
 
-/// Where the Zed fork keeps its review cache.
+/// Where the reading orders are cached, beside the CLI's other caches, so
+/// `--reset-cache` clears them too.
 fn cache_dir() -> Option<PathBuf> {
-    Some(
-        dirs::home_dir()?
-            .join("Library/Application Support/Zed")
-            .join("review_cache"),
-    )
+    Some(crate::forge::cache_dir_path()?.join("review"))
 }
 
 /// The cache file for a diff of `head_sha` against `base_ref` in the clone
@@ -111,7 +67,7 @@ pub fn warm_order_cache(project: &Project, merge_requests: &[MergeRequest], limi
         return;
     };
     for merge_request in merge_requests.iter().filter(|mr| !mr.mine).take(limit) {
-        warm_one(project, merge_request, &access).ok();
+        warm_one(project, merge_request, &access, &mut |_| {}).ok();
     }
 }
 
@@ -119,7 +75,7 @@ pub fn warm_order_cache(project: &Project, merge_requests: &[MergeRequest], limi
 pub fn warm_by_iid(project: &Project, merge_request: &MergeRequest) -> Result<bool> {
     let access = ModelAccess::find()
         .context("no model: set ANTHROPIC_API_KEY, or install and sign in to `claude`")?;
-    warm_one(project, merge_request, &access)
+    warm_one(project, merge_request, &access, &mut |_| {})
 }
 
 /// Where a change's order lives: the clone it is read in, the base it is
@@ -154,23 +110,58 @@ fn order_target(project: &Project, merge_request: &MergeRequest) -> Option<Order
     })
 }
 
-/// The reading order and notes for an editor that runs no review of its
-/// own, as the hand-off's `review` field: the cached order, made now when
-/// a model can be reached and there is none yet. None when there is no order.
-pub fn review_for_hand_off(merge_request: &MergeRequest) -> Option<serde_json::Value> {
-    let project = Project::discover(&merge_request.repo, merge_request.forge).ok()?;
-    if let Some(access) = ModelAccess::find() {
-        warm_one(&project, merge_request, &access).ok();
+/// The reading order and notes, as the hand-off's `review` field: the
+/// cached order, made now when `make` is set, a model can be reached, and
+/// there is none yet. None when there is no order; quiet about why.
+pub fn review_for_hand_off(merge_request: &MergeRequest, make: bool) -> Option<serde_json::Value> {
+    let make = make && ModelAccess::find().is_some();
+    review(merge_request, make).ok().flatten()
+}
+
+/// The reading order and notes of `merge_request`, as `changewalk review`
+/// gives them: the cached order, else, when `make` is set, one made now.
+/// None when there is no order and `make` is not set, or the branch is not
+/// fetched. Fails when the model does.
+pub fn review(merge_request: &MergeRequest, make: bool) -> Result<Option<serde_json::Value>> {
+    review_streaming(merge_request, make, &mut |_| {})
+}
+
+/// [`review`], handing each step to `on_event` as it is made: the order
+/// as `{"order": […]}` once the model has given it, then each file's notes
+/// as `{"notes": {"path": …, "notes": […]}}` as soon as they are written.
+/// A cached order gives no steps; it is all there at once.
+pub fn review_streaming(
+    merge_request: &MergeRequest,
+    make: bool,
+    on_event: &mut dyn FnMut(serde_json::Value),
+) -> Result<Option<serde_json::Value>> {
+    let project = Project::discover(&merge_request.repo, merge_request.forge)?;
+    let cached = || -> Option<serde_json::Value> {
+        let target = order_target(&project, merge_request)?;
+        let text = std::fs::read_to_string(&target.file).ok()?;
+        let cached: CachedOrder = serde_json::from_str(&text).ok()?;
+        Some(serde_json::json!({ "order": cached.entries }))
+    };
+    if let Some(review) = cached() {
+        return Ok(Some(review));
     }
-    let target = order_target(&project, merge_request)?;
-    let text = std::fs::read_to_string(&target.file).ok()?;
-    let cached: CachedOrder = serde_json::from_str(&text).ok()?;
-    Some(serde_json::json!({ "order": cached.entries }))
+    if !make {
+        return Ok(None);
+    }
+    let access = ModelAccess::find()
+        .context("no model: set ANTHROPIC_API_KEY, or install and sign in to `claude`")?;
+    warm_one(&project, merge_request, &access, on_event)?;
+    Ok(cached())
 }
 
 /// True when an order was written; false when one was already there or
 /// the branch is not fetched.
-fn warm_one(project: &Project, merge_request: &MergeRequest, access: &ModelAccess) -> Result<bool> {
+fn warm_one(
+    project: &Project,
+    merge_request: &MergeRequest,
+    access: &ModelAccess,
+    on_event: &mut dyn FnMut(serde_json::Value),
+) -> Result<bool> {
     let Some(OrderTarget {
         repo,
         base_ref,
@@ -196,11 +187,9 @@ fn warm_one(project: &Project, merge_request: &MergeRequest, access: &ModelAcces
     );
     let pinned = order_from_description(merge_request.description.as_deref().unwrap_or(""), &known);
 
-    let order_model =
-        std::env::var("CHANGEWALK_ORDER_MODEL").unwrap_or_else(|_| DEFAULT_ORDER_MODEL.into());
-    let notes_model =
-        std::env::var("CHANGEWALK_NOTES_MODEL").unwrap_or_else(|_| DEFAULT_NOTES_MODEL.into());
-    let order_reply = ask(
+    let order_model = model::model_from(Some("CHANGEWALK_ORDER_MODEL"));
+    let notes_model = model::model_from(Some("CHANGEWALK_NOTES_MODEL"));
+    let order_reply = model::ask(
         access,
         &order_model,
         &build_prompt(
@@ -224,8 +213,12 @@ fn warm_one(project: &Project, merge_request: &MergeRequest, access: &ModelAcces
         })
         .collect::<Vec<_>>();
     entries = with_pinned_first(entries, &pinned);
+    on_event(serde_json::json!({ "order": entries }));
 
-    let notes_reply = ask(
+    // Each file's notes go out as soon as the model has written them, so
+    // the first files of the order are annotated while the rest come.
+    let mut stream = NotesStream::default();
+    let notes_reply = model::ask_streaming(
         access,
         &notes_model,
         &build_prompt(
@@ -235,6 +228,11 @@ fn warm_one(project: &Project, merge_request: &MergeRequest, access: &ModelAcces
             MAX_EXCERPT_BYTES_PER_FILE,
             MAX_EXCERPT_BYTES_TOTAL,
         ),
+        &mut |chunk| {
+            for (path, notes) in stream.push(chunk, &known) {
+                on_event(serde_json::json!({ "notes": { "path": path, "notes": notes } }));
+            }
+        },
     )?;
     // Notes are the smaller half: an order without them still saves the
     // wait, so a bad notes reply is reported but does not stop the write.
@@ -371,7 +369,7 @@ fn build_prompt(
     prompt
 }
 
-fn truncate_to_lines(text: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_to_lines(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text.trim_end();
     }
@@ -383,147 +381,6 @@ fn truncate_to_lines(text: &str, max_bytes: usize) -> &str {
     }
     let cut = text[..boundary].rfind('\n').unwrap_or(0);
     text[..cut].trim_end()
-}
-
-/// One question to the model, returning the text of its reply.
-fn ask(access: &ModelAccess, model: &str, prompt: &str) -> Result<String> {
-    match access {
-        ModelAccess::ApiKey(api_key) => ask_api(api_key, model, prompt),
-        ModelAccess::ClaudeCli(claude) => ask_claude_cli(claude, model, prompt),
-    }
-}
-
-/// One run of `claude` in print mode, returning the text. It runs as a
-/// plain model call: no tools, no MCP servers, no skills, no saved
-/// session, and no thinking, in a directory with no project instructions.
-fn ask_claude_cli(claude: &Path, model: &str, prompt: &str) -> Result<String> {
-    let mut child = Command::new(claude)
-        .args(["--print", "--model", model, "--output-format", "json"])
-        .args(["--tools", "", "--strict-mcp-config"])
-        .args(["--disable-slash-commands", "--no-session-persistence"])
-        .args([
-            "--system-prompt",
-            "Reply with what the message asks for and nothing else.",
-        ])
-        .env("MAX_THINKING_TOKENS", "0")
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("running {}", claude.display()))?;
-
-    // Feed and drain the pipes on threads, so that neither side can block
-    // the other and the wait below can time out.
-    let mut stdin = child.stdin.take().context("claude has no stdin")?;
-    let mut stdout = child.stdout.take().context("claude has no stdout")?;
-    let prompt = prompt.to_owned();
-    std::thread::spawn(move || stdin.write_all(prompt.as_bytes()).ok());
-    let reader = std::thread::spawn(move || {
-        let mut reply = String::new();
-        stdout.read_to_string(&mut reply).ok();
-        reply
-    });
-
-    let deadline = Instant::now() + ASK_TIMEOUT;
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill().ok();
-            child.wait().ok();
-            bail!("asking {model} through claude: no reply in time");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let reply = reader.join().unwrap_or_default();
-    text_of_claude_reply(&reply).with_context(|| format!("asking {model} through claude"))
-}
-
-/// The text in the JSON that `claude --print --output-format json` writes.
-fn text_of_claude_reply(reply: &str) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Reply {
-        #[serde(default)]
-        result: String,
-        #[serde(default)]
-        is_error: bool,
-        #[serde(default)]
-        stop_reason: Option<String>,
-    }
-    let reply: Reply =
-        serde_json::from_str(reply.trim()).context("the reply is not the expected JSON")?;
-    if reply.is_error {
-        let message: String = reply.result.chars().take(300).collect();
-        bail!("claude reported an error: {message}");
-    }
-    if reply.stop_reason.as_deref() == Some("max_tokens") {
-        bail!("the model ran out of tokens before finishing the list");
-    }
-    if reply.result.trim().is_empty() {
-        bail!("the model replied with no text");
-    }
-    Ok(reply.result)
-}
-
-/// One round trip to the Anthropic messages API, returning the text.
-/// Thinking is turned off, since the replies are JSON lists and thinking
-/// spends the token budget; models differ in how it is turned off, so the
-/// other form is tried when the first is refused.
-fn ask_api(api_key: &str, model: &str, prompt: &str) -> Result<String> {
-    match ask_with_thinking(api_key, model, prompt, "disabled") {
-        Err(error) if error.to_string().contains("between_tools") => {
-            ask_with_thinking(api_key, model, prompt, "between_tools")
-        }
-        result => result,
-    }
-}
-
-fn ask_with_thinking(api_key: &str, model: &str, prompt: &str, thinking: &str) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Reply {
-        #[serde(default)]
-        content: Vec<Content>,
-        #[serde(default)]
-        stop_reason: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Content {
-        #[serde(default)]
-        text: String,
-    }
-    let reply: Reply = ureq::AgentBuilder::new()
-        .timeout(ASK_TIMEOUT)
-        .build()
-        .post("https://api.anthropic.com/v1/messages")
-        .set("x-api-key", api_key)
-        .set("anthropic-version", "2023-06-01")
-        .send_json(serde_json::json!({
-            "model": model,
-            "max_tokens": 16_000,
-            "thinking": {"type": thinking},
-            "messages": [{"role": "user", "content": prompt}],
-        }))
-        .map_err(|error| match error {
-            ureq::Error::Status(code, response) => {
-                let body = response.into_string().unwrap_or_default();
-                let body: String = body.chars().take(300).collect();
-                anyhow!("asking {model}: status {code}: {body}")
-            }
-            other => anyhow!("asking {model}: {other}"),
-        })?
-        .into_json()
-        .context("the model reply is not the expected JSON")?;
-    if reply.stop_reason.as_deref() == Some("max_tokens") {
-        bail!("{model} ran out of tokens before finishing the list");
-    }
-    let text: String = reply
-        .content
-        .into_iter()
-        .map(|content| content.text)
-        .collect();
-    if text.trim().is_empty() {
-        bail!("{model} replied with no text");
-    }
-    Ok(text)
 }
 
 #[derive(Deserialize)]
@@ -615,6 +472,88 @@ fn strip_trailing_commas(text: &str) -> String {
         }
     }
     out
+}
+
+/// Reads a notes reply as it streams in, giving out each file's notes as
+/// soon as its JSON object is complete.
+#[derive(Default)]
+struct NotesStream {
+    buffer: String,
+    /// Where the next unread object can start.
+    offset: usize,
+    in_array: bool,
+    seen: HashSet<String>,
+}
+
+impl NotesStream {
+    /// Adds `chunk` and returns the files whose notes are now complete.
+    fn push(&mut self, chunk: &str, known: &[String]) -> Vec<(String, Vec<Note>)> {
+        self.buffer.push_str(chunk);
+        let mut ready = Vec::new();
+        loop {
+            if !self.in_array {
+                match self.buffer[self.offset..].find('[') {
+                    Some(index) => {
+                        self.offset += index + 1;
+                        self.in_array = true;
+                    }
+                    None => return ready,
+                }
+            }
+            let Some((start, end)) = next_object(&self.buffer[self.offset..]) else {
+                return ready;
+            };
+            let object = &self.buffer[self.offset + start..self.offset + end];
+            self.offset += end;
+            if let Ok(entry) = serde_json::from_str::<RawEntry>(object) {
+                let path = entry.path.trim().trim_start_matches("./").to_string();
+                if known.contains(&path) && self.seen.insert(path.clone()) {
+                    let notes = notes_of(entry);
+                    if !notes.is_empty() {
+                        ready.push((path, notes));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The byte range of the first complete `{…}` object in `text`, if one is
+/// there, skipping braces inside strings.
+fn next_object(text: &str) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in text.char_indices() {
+        if in_string {
+            match c {
+                '\\' if !escaped => escaped = true,
+                '"' if !escaped => in_string = false,
+                _ => escaped = false,
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(index);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(start) = start
+                {
+                    return Some((start, index + c.len_utf8()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn notes_of(entry: RawEntry) -> Vec<Note> {
@@ -797,34 +736,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_claude_reply_gives_its_text_or_its_error() {
-        let good = r#"{"type":"result","is_error":false,"result":"[]","stop_reason":"end_turn"}"#;
-        assert_eq!(text_of_claude_reply(good).unwrap(), "[]");
-
-        let failed = r#"{"type":"result","is_error":true,"result":"Not logged in"}"#;
-        let error = text_of_claude_reply(failed).unwrap_err().to_string();
-        assert!(error.contains("Not logged in"), "{error}");
-
-        let cut_short = r#"{"is_error":false,"result":"[","stop_reason":"max_tokens"}"#;
-        assert!(text_of_claude_reply(cut_short).is_err());
-        assert!(text_of_claude_reply(r#"{"is_error":false,"result":" "}"#).is_err());
-        assert!(text_of_claude_reply("not json").is_err());
-    }
-
-    /// Asks the `claude` command for a real reply, on the account it is
-    /// signed in with. Run it by hand:
-    ///
-    /// ```sh
-    /// cargo test -- --ignored live_claude
-    /// ```
-    #[test]
-    #[ignore = "asks a model; needs `claude` on the PATH, signed in"]
-    fn live_claude_command_answers_with_a_list_that_parses() {
-        let claude = claude_on_path().expect("claude is on the PATH");
-        let prompt = r#"Reply with this JSON list: [{"path": "a.rs", "reason": "first"}]"#;
-        let reply = ask_claude_cli(&claude, DEFAULT_ORDER_MODEL, prompt).unwrap();
-        let entries = parse_entries(&reply, &["a.rs".to_string()]).unwrap();
-        assert_eq!(entries.len(), 1, "{reply}");
+    fn notes_stream_gives_each_file_as_its_object_completes() {
+        let known = vec!["a.rs".to_string(), "b.rs".to_string()];
+        let mut stream = NotesStream::default();
+        assert!(
+            stream
+                .push(
+                    "Sure:\n[\n  {\"path\": \"a.rs\", \"notes\": [{\"line\": 3, \"no",
+                    &known
+                )
+                .is_empty()
+        );
+        let first = stream.push("te\": \"A } brace in text\"}]},\n  {\"path\": \"b.", &known);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, "a.rs");
+        assert_eq!(first[0].1[0].text, "A } brace in text");
+        let second = stream.push(
+            "rs\", \"notes\": [{\"line\": 9, \"note\": \"B\"}]}\n]",
+            &known,
+        );
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].0, "b.rs");
+        assert!(stream.push("", &known).is_empty());
     }
 
     #[test]

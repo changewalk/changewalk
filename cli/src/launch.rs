@@ -27,17 +27,16 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String
     let url = ide.review_url(&review_query(ide, merge_request)?);
 
     let mut open = Command::new("open");
-    // Zed runs the review itself and so wants the model key. A freshly
-    // launched app does not inherit the shell's environment, so pass it
-    // through; a running app keeps the environment it started with, and
-    // `open` warns if asked to change it, so skip it then. VS Code and
-    // Cursor are fed by the CLI and need no key.
-    if ide.runs_review_in_editor() && !editor_is_running(app, ide) {
-        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
-            if let Ok(value) = std::env::var(key) {
-                open.arg("--env").arg(format!("{key}={value}"));
-            }
-        }
+    // Zed runs `changewalk` as a child for the review and its drafts, and a
+    // Zed started from the Dock has no shell environment, so the model key
+    // reaches that child only by being passed here. A running app keeps the
+    // environment it started with, and `open` warns if asked to change it,
+    // so skip it then. VS Code and Cursor get the review made at launch.
+    if ide.runs_review_in_editor()
+        && !editor_is_running(app, ide)
+        && let Ok(value) = std::env::var("ANTHROPIC_API_KEY")
+    {
+        open.arg("--env").arg(format!("ANTHROPIC_API_KEY={value}"));
     }
     let status = open
         .arg("-a")
@@ -78,11 +77,11 @@ fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<Vec<(&'static 
     // number, so Zed is handed the diff alone. The thin clients ask the
     // host nothing and show the file as it is.
     if !(merge_request.local && ide.runs_review_in_editor()) {
-        // An editor that runs no review of its own is given the reading
-        // order and notes too, so it need not call the model.
-        let review = (!ide.runs_review_in_editor())
-            .then(|| crate::warm::review_for_hand_off(merge_request))
-            .flatten();
+        // Every editor is given the reading order and notes when they are
+        // cached. One that runs no review of its own has them made now, so
+        // it need not call the model; Zed is not kept waiting, and asks
+        // `changewalk review` itself when there are none.
+        let review = crate::warm::review_for_hand_off(merge_request, !ide.runs_review_in_editor());
         let file = write_merge_request_file(merge_request, review)?;
         query.push(("mr", file.to_string_lossy().into_owned()));
     }
@@ -320,10 +319,12 @@ fn remote_was_at(repo: &Path, remote: &str, sha: &str) -> bool {
         .is_ok_and(|log| log.lines().any(|line| line == sha))
 }
 
-/// Writes the change as JSON for the editor to show above the diff, which
-/// saves the editor two round trips to the host. The shape is GitLab's,
-/// which is what the Zed fork reads; a pull request is written in the same
-/// shape. `review`, when given, goes in as the `review` field.
+/// Writes the hand-off: the change as JSON for the editor to show above
+/// the diff, which saves the editor two round trips to the host. See
+/// `docs/design/engine.md`. The change's shape is GitLab's, which is what
+/// the Zed fork reads; a pull request is written in the same shape. Beside
+/// it go the hand-off's `schema`, the `cli` the editor calls back, and the
+/// `review`, null when there is none.
 fn write_merge_request_file(
     merge_request: &MergeRequest,
     review: Option<serde_json::Value>,
@@ -343,10 +344,7 @@ fn write_merge_request_file(
         format!("{}.json", merge_request.iid)
     };
     let file = dir.join(name);
-    let mut value = serde_json::to_value(merge_request)?;
-    if let (Some(review), Some(object)) = (review, value.as_object_mut()) {
-        object.insert("review".into(), review);
-    }
+    let value = crate::engine::handoff::to_value(merge_request, review)?;
     std::fs::write(&file, serde_json::to_string(&value)?)
         .with_context(|| format!("writing {}", file.display()))?;
     Ok(file)

@@ -1,7 +1,7 @@
-From 502e5f10a083cade3cb15cb7c84443129d211779 Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From c0754236b425a6c911f15c55a7cf01c136d67253 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 18:38:16 +0000
-Subject: [PATCH 06/13] git_ui: Place review comments on the merge request's
+Subject: [PATCH 06/15] git_ui: Place review comments on the merge request's
  own diff before posting
 
 GitLab takes a comment only on a line of its diff between base_sha and
@@ -626,5 +626,5 @@ index 749135a27c..f7aafb74c2 100644
      fn discussions_parse_to_threads_on_both_sides_without_system_notes() {
          let text = r#"[
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

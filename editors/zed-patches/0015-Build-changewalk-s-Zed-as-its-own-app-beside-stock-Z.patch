@@ -1,0 +1,185 @@
+From fdbe2c66bbd14c88595ea43e9c16203a2a2e02de Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:06:01 +0000
+Subject: [PATCH 15/15] Build changewalk's Zed as its own app, beside stock Zed
+
+Install as "Zed changewalk.app" with bundle ID io.github.changewalk.zed
+and the zed-changewalk:// URL scheme, which the app reads as zed://. Use
+a single-instance port and handshake of its own, so a running stock Zed
+does not make it quit. Turn the auto-updater off at build time, as an
+update would install stock Zed over it.
+---
+ crates/client/src/client.rs                   | 15 +++++++++++++++
+ crates/install_cli/src/register_zed_scheme.rs |  6 +++---
+ crates/zed/Cargo.toml                         |  7 ++++---
+ crates/zed/src/main.rs                        |  1 +
+ crates/zed/src/zed.rs                         |  2 +-
+ crates/zed/src/zed/mac_only_instance.rs       |  5 +++--
+ crates/zed/src/zed/open_listener.rs           |  4 +++-
+ script/bundle-mac                             |  2 ++
+ 8 files changed, 32 insertions(+), 10 deletions(-)
+
+diff --git a/crates/client/src/client.rs b/crates/client/src/client.rs
+index 25aea02d18..5c6e7f1b97 100644
+--- a/crates/client/src/client.rs
++++ b/crates/client/src/client.rs
+@@ -1921,6 +1921,21 @@ impl ProtoClient for Client {
+ /// prefix for the zed:// url scheme
+ pub const ZED_URL_SCHEME: &str = "zed";
+ 
++/// The scheme changewalk's build of Zed registers instead of `zed`, so it can
++/// sit beside stock Zed without the two fighting over `zed://` links.
++pub const CHANGEWALK_URL_SCHEME: &str = "zed-changewalk";
++
++/// Rewrites a `zed-changewalk://…` URL to the `zed://…` form the app parses.
++pub fn normalize_changewalk_url(url: String) -> String {
++    match url
++        .strip_prefix(CHANGEWALK_URL_SCHEME)
++        .and_then(|rest| rest.strip_prefix("://"))
++    {
++        Some(rest) => format!("{ZED_URL_SCHEME}://{rest}"),
++        None => url,
++    }
++}
++
+ /// A parsed Zed link that can be handled internally by the application.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum ZedLink {
+diff --git a/crates/install_cli/src/register_zed_scheme.rs b/crates/install_cli/src/register_zed_scheme.rs
+index 048b2dd50a..e1e5b8f9c2 100644
+--- a/crates/install_cli/src/register_zed_scheme.rs
++++ b/crates/install_cli/src/register_zed_scheme.rs
+@@ -1,14 +1,14 @@
+-use client::ZED_URL_SCHEME;
++use client::CHANGEWALK_URL_SCHEME;
+ use gpui::{AsyncApp, actions};
+ 
+ actions!(
+     cli,
+     [
+-        /// Registers the zed:// URL scheme handler.
++        /// Registers the zed-changewalk:// URL scheme handler.
+         RegisterZedScheme
+     ]
+ );
+ 
+ pub async fn register_zed_scheme(cx: &AsyncApp) -> anyhow::Result<()> {
+-    cx.update(|cx| cx.register_url_scheme(ZED_URL_SCHEME)).await
++    cx.update(|cx| cx.register_url_scheme(CHANGEWALK_URL_SCHEME)).await
+ }
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index 06b0ff374b..cf30702ade 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -313,14 +313,15 @@ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+ osx_url_schemes = ["zed"]
+ 
++# changewalk's build: its own app beside stock Zed, with its own URL scheme.
+ [package.metadata.bundle-stable]
+ icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]
+-identifier = "dev.zed.Zed"
+-name = "Zed"
++identifier = "io.github.changewalk.zed"
++name = "Zed changewalk"
+ category = "Developer Tool"
+ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+-osx_url_schemes = ["zed"]
++osx_url_schemes = ["zed-changewalk"]
+ 
+ [package.metadata.cargo-shear]
+ ignored = ["profiling", "tracing"]
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index 728d0071ea..003028d96c 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -2330,6 +2330,7 @@ fn parse_url_arg(arg: &str, cx: &App) -> String {
+         Err(_) => {
+             if arg.starts_with("file://")
+                 || arg.starts_with("zed://")
++                || arg.starts_with("zed-changewalk://")
+                 || arg.starts_with("zed-cli://")
+                 || arg.starts_with("ssh://")
+                 || parse_zed_link(arg, cx).is_some()
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 4d13f97def..29b263c3f0 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1289,7 +1289,7 @@ fn register_actions(
+                         Toast::new(
+                             NotificationId::unique::<RegisterZedScheme>(),
+                             format!(
+-                                "zed:// links will now open in {}.",
++                                "zed-changewalk:// links will now open in {}.",
+                                 ReleaseChannel::global(cx).display_name()
+                             ),
+                         ),
+diff --git a/crates/zed/src/zed/mac_only_instance.rs b/crates/zed/src/zed/mac_only_instance.rs
+index eec89dee8f..83f3c54954 100644
+--- a/crates/zed/src/zed/mac_only_instance.rs
++++ b/crates/zed/src/zed/mac_only_instance.rs
+@@ -30,7 +30,8 @@ fn address() -> SocketAddr {
+     let port = match *release_channel::RELEASE_CHANNEL {
+         ReleaseChannel::Dev => 43737,
+         ReleaseChannel::Preview => 43737 + USER_BLOCK,
+-        ReleaseChannel::Stable => 43737 + (2 * USER_BLOCK),
++        // changewalk's build: a block of its own, clear of stock Zed's channels.
++        ReleaseChannel::Stable => 43737 + (4 * USER_BLOCK),
+         ReleaseChannel::Nightly => 43737 + (3 * USER_BLOCK),
+     };
+     let uid = getuid().as_raw();
+@@ -49,7 +50,7 @@ fn instance_handshake() -> &'static str {
+         ReleaseChannel::Dev => "Zed Editor Dev Instance Running",
+         ReleaseChannel::Nightly => "Zed Editor Nightly Instance Running",
+         ReleaseChannel::Preview => "Zed Editor Preview Instance Running",
+-        ReleaseChannel::Stable => "Zed Editor Stable Instance Running",
++        ReleaseChannel::Stable => "Zed changewalk Instance Running",
+     }
+ }
+ 
+diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
+index b71039b04f..b96f75f69a 100644
+--- a/crates/zed/src/zed/open_listener.rs
++++ b/crates/zed/src/zed/open_listener.rs
+@@ -4,7 +4,7 @@ use agent_ui::ExternalSourcePrompt;
+ use anyhow::{Context as _, Result, anyhow};
+ use cli::{CliRequest, CliResponse, CliResponseSink};
+ use cli::{IpcHandshake, ipc};
+-use client::{ZedLink, parse_zed_link};
++use client::{ZedLink, normalize_changewalk_url, parse_zed_link};
+ use db::kvp::KeyValueStore;
+ use editor::Editor;
+ use fs::Fs;
+@@ -173,6 +173,7 @@ impl OpenRequest {
+         }
+ 
+         for url in request.urls {
++            let url = normalize_changewalk_url(url);
+             if let Some(server_name) = url.strip_prefix("zed-cli://") {
+                 this.kind = Some(OpenRequestKind::CliConnection(connect_to_cli(server_name)?));
+             } else if let Some(action_index) = url.strip_prefix("zed-dock-action://") {
+@@ -1897,6 +1898,7 @@ mod tests {
+         for url in [
+             "zed://git/review?repo=path%20with%20spaces",
+             "zed://git/review/?repo=path%20with%20spaces",
++            "zed-changewalk://git/review?repo=path%20with%20spaces",
+         ] {
+             let request = cx.update(|cx| {
+                 OpenRequest::parse(
+diff --git a/script/bundle-mac b/script/bundle-mac
+index a92ea86b6b..16fcd53158 100755
+--- a/script/bundle-mac
++++ b/script/bundle-mac
+@@ -73,6 +73,8 @@ export ZED_RELEASE_CHANNEL="${channel}"
+ popd
+ 
+ export ZED_BUNDLE=true
++# changewalk's build never auto-updates: an update would replace it with stock Zed.
++export ZED_UPDATE_EXPLANATION="${ZED_UPDATE_EXPLANATION:-This is the changewalk build of Zed. To update it, run script/build-zed.sh in the changewalk repository.}"
+ export CARGO_BUNDLE_SKIP_BUILD=true
+ 
+ cargo_bundle_version=$(cargo -q bundle --help 2>&1 | head -n 1 || echo "")
+-- 
+2.55.0
+

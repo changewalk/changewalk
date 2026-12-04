@@ -3,7 +3,7 @@
 // the threads on the change itself. Pure, so it can be tested without VS Code.
 
 import { Handoff, OrderedFile, changeNumber } from "./handoff";
-import { RelatedIssue, RemoteThread, ReviewerState } from "./gitlab";
+import { RelatedIssue, RemoteThread, ReviewerState } from "./engine";
 import { formatNoteTime } from "./time";
 
 export interface DescriptionModel {

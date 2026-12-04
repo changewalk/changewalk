@@ -19,7 +19,7 @@ impl Project {
 }
 
 /// The token glab logged in with, or `GITLAB_TOKEN`.
-fn token(host: &str) -> Result<String> {
+pub(crate) fn token(host: &str) -> Result<String> {
     forge::token_from_env_or_cli(
         Forge::Gitlab,
         host,

@@ -1,7 +1,7 @@
-From 3427da325243988d4d07b49b40cdc22b8dee51fe Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From 4da59fc7188a47336c027a1a9a30a87c142af0a4 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 15:55:56 +0000
-Subject: [PATCH 11/13] git_ui: Draw the pictures in a merge request's
+Subject: [PATCH 11/15] git_ui: Draw the pictures in a merge request's
  description
 
 A description's pictures showed only as their link text. GitLab writes a
@@ -734,5 +734,5 @@ index 34d591e4a4..3471b43685 100644
  struct CachedOrder {
      entries: Vec<CachedEntry>,
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

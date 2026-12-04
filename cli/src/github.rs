@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 /// `api.github.com` for github.com, and the `/api/v3` prefix a GitHub
 /// Enterprise install serves the same API under.
-fn api_root(host: &str) -> String {
+pub(crate) fn api_root(host: &str) -> String {
     if host.eq_ignore_ascii_case("github.com") {
         "https://api.github.com".to_string()
     } else {
@@ -26,7 +26,7 @@ fn api_root(host: &str) -> String {
     }
 }
 
-fn graphql_url(host: &str) -> String {
+pub(crate) fn graphql_url(host: &str) -> String {
     if host.eq_ignore_ascii_case("github.com") {
         "https://api.github.com/graphql".to_string()
     } else {
@@ -35,7 +35,7 @@ fn graphql_url(host: &str) -> String {
 }
 
 /// The token gh logged in with, or `GITHUB_TOKEN` or `GH_TOKEN`.
-fn token(host: &str) -> Result<String> {
+pub(crate) fn token(host: &str) -> Result<String> {
     forge::token_from_env_or_cli(
         Forge::Github,
         host,

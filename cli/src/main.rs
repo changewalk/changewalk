@@ -3,11 +3,13 @@
 //! the files, and in Zed a suggested review order and guiding notes.
 
 mod config;
+mod engine;
 mod forge;
 mod github;
 mod gitlab;
 mod launch;
 mod local;
+mod model;
 mod onboarding;
 mod picker;
 mod warm;
@@ -36,9 +38,15 @@ use std::{
 ///
 /// The first run asks which host you review on and which editor to read
 /// reviews in; `--onboard` asks again.
+///
+/// The subcommands are the engine the editors call; each answers in JSON
+/// (see docs/design/engine.md).
 #[derive(Parser)]
-#[command(version)]
+#[command(version, args_conflicts_with_subcommands = true)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// List changes assigned to you instead of ones you review.
     #[arg(long)]
     assignee: bool,
@@ -78,8 +86,17 @@ struct Args {
     repos: Vec<PathBuf>,
 }
 
+#[derive(clap::Subcommand)]
+enum Command {
+    #[command(flatten)]
+    Engine(engine::Command),
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(Command::Engine(command)) = args.command {
+        std::process::exit(engine::main(command));
+    }
     // These run before onboarding, so clearing the config does not at once
     // ask to fill it in again.
     if args.reset_config || args.reset_cache {
@@ -249,5 +266,26 @@ pub fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), dirs::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => Path::new(path).to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Repositories still parse as the list's arguments beside the engine's
+    /// subcommands, which take a hand-off instead.
+    #[test]
+    fn repositories_and_subcommands_parse_apart() {
+        let args = Args::try_parse_from(["changewalk", "/some/repo", "other"]).unwrap();
+        assert!(args.command.is_none());
+        assert_eq!(
+            args.repos,
+            [PathBuf::from("/some/repo"), PathBuf::from("other")]
+        );
+
+        let args = Args::try_parse_from(["changewalk", "threads", "--handoff", "f.json"]).unwrap();
+        assert!(matches!(args.command, Some(Command::Engine(_))));
+        assert!(args.repos.is_empty());
     }
 }

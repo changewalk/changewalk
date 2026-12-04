@@ -113,6 +113,7 @@ async function openReview(launch: ReviewLaunch): Promise<void> {
   active = new ReviewSession({
     context: requireContext(),
     handoff,
+    handoffFile: launch.mr,
     repo,
     reading: readingOrder(handoff, files),
     files,

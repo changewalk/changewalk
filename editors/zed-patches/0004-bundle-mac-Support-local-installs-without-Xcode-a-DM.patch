@@ -1,7 +1,7 @@
-From 1feda98086137893697cae0b9683f99e99ef74e2 Mon Sep 17 00:00:00 2001
-From: Jack Walters <jackwalterswork@gmail.com>
+From 5e4c1c639665b56bc08535fd491bdaee35c1abe6 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
 Date: Fri, 6 Nov 2026 11:21:55 +0000
-Subject: [PATCH 04/13] bundle-mac: Support local installs without Xcode, a
+Subject: [PATCH 04/15] bundle-mac: Support local installs without Xcode, a
  DMG, or admin rights
 
 Compile shaders at launch when the metal compiler is missing, skip DMG
@@ -62,5 +62,5 @@ index 1eddc22775..a92ea86b6b 100755
          if [ "$local_install" = false ]; then
              echo "Created application bundle:"
 -- 
-2.54.0 (Apple Git-157)
+2.55.0
 

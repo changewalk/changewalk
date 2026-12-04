@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase } from "../review";
-import { changeNumber, readHandoff, Handoff } from "../handoff";
+import { changeNumber, readHandoff, schemaProblem, Handoff } from "../handoff";
 
 test("parseReviewUri reads repo, base, and mr", () => {
   const launch = parseReviewUri("/review", "repo=%2Ftmp%2Fclone&base=origin%2Fmain&mr=%2Ftmp%2F7.json");
@@ -103,9 +103,29 @@ test("readHandoff parses a hand-off file the CLI shape would write", async () =>
   const file = join(repo, "handoff.json");
   writeFileSync(
     file,
-    JSON.stringify({ iid: 42, title: "A change", forge: "gitlab", source_branch: "feature", target_branch: "main", web_url: "https://x" }),
+    JSON.stringify({
+      schema: 1,
+      cli: "/usr/local/bin/changewalk",
+      iid: 42,
+      title: "A change",
+      forge: "gitlab",
+      source_branch: "feature",
+      target_branch: "main",
+      web_url: "https://x",
+      review: null,
+    }),
   );
   const handoff = await readHandoff(file);
   assert.equal(handoff.iid, 42);
+  assert.equal(handoff.cli, "/usr/local/bin/changewalk");
   assert.equal(changeNumber(handoff), "!42");
+});
+
+test("readHandoff refuses a schema it does not know, saying which side to update", async () => {
+  assert.equal(schemaProblem(1), undefined);
+  assert.match(schemaProblem(undefined) ?? "", /older changewalk CLI/);
+  assert.match(schemaProblem(2) ?? "", /schema 2.*Update the changewalk extension/);
+  const file = join(repo, "old-handoff.json");
+  writeFileSync(file, JSON.stringify({ iid: 42, title: "A change", forge: "gitlab" }));
+  await assert.rejects(readHandoff(file), /older changewalk CLI/);
 });

@@ -8,6 +8,7 @@ import { formatNoteTime } from "../time";
 import { Handoff } from "../handoff";
 
 const handoff: Handoff = {
+  schema: 1,
   iid: 42,
   title: "A change",
   description: "See ![shot](/uploads/abc/shot.png) and [docs](https://example.com).",
