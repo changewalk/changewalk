@@ -1,0 +1,29 @@
+Licence notice for editors/zed-patches/
+
+The rest of the changewalk repository is under the MIT licence (see the
+LICENSE file at the repository root). This directory is different.
+
+The *.patch files in this directory are changes to the source code of Zed
+(https://github.com/zed-industries/zed). They contain lines of Zed source
+code as context, and they change these Zed crates and files:
+
+  crates/agent_ui, crates/editor, crates/feature_flags, crates/git_ui,
+  crates/markdown, crates/zed, crates/zed_actions, assets/keymaps,
+  script/bundle-mac, Cargo.toml, Cargo.lock, README.md
+
+At the upstream ref in UPSTREAM (v1.31.0), each of those crates declares
+"license = GPL-3.0-or-later" in its Cargo.toml. Zed's repository holds the
+licence texts in LICENSE-GPL (GNU General Public License, version 3) and
+LICENSE-APACHE.
+
+The patches are a derivative of that GPL-3.0-or-later code. They are
+distributed under the GNU General Public License, version 3 or (at your
+option) any later version, and not under the MIT licence. A Zed app built
+from them is also covered by the GPL. For the full text, see LICENSE-GPL in
+the Zed repository, or https://www.gnu.org/licenses/gpl-3.0.html.
+
+Zed is copyright Zed Industries, Inc. and its contributors. The changes in
+the patches are copyright their authors, as named in each patch's From:
+header.
+
+This notice states the licences in use. It is not legal advice.

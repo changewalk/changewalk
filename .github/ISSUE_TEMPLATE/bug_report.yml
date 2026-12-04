@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work as the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. First, look at docs/troubleshooting.md.
+        Remove tokens, private repository names and other secrets from what you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `changewalk ~/Repos/project`
+        2. Select a merge request and press Enter
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `changewalk doctor`
+      description: Paste the full output. It shows your versions, host logins, editor and model access.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: editor
+    attributes:
+      label: Editor
+      options: [Zed, VS Code, Cursor]
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      options: [GitLab.com, Self-hosted GitLab, GitHub.com, GitHub Enterprise]
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Error text from the footer, screenshots, logs.
