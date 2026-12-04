@@ -59,16 +59,29 @@ fn cache_file(work_dir: &Path, base_ref: &str, head_sha: &str) -> Option<PathBuf
 }
 
 /// Writes an order for each of the first `limit` merge requests that are
-/// not the user's own and have none cached. Quiet by design: warming is a
-/// nicety, so neither success nor failure is worth a status line. With no
-/// way to reach a model it does nothing.
-pub fn warm_order_cache(project: &Project, merge_requests: &[MergeRequest], limit: usize) {
-    let Some(access) = ModelAccess::find() else {
-        return;
-    };
+/// not the user's own and have none cached. Quiet per change, since warming
+/// is a nicety, but the first failure is returned as one status line, so a
+/// refused key or a signed-out `claude` is not a mystery. With no way to
+/// reach a model it does nothing.
+pub fn warm_order_cache(
+    project: &Project,
+    merge_requests: &[MergeRequest],
+    limit: usize,
+) -> Option<String> {
+    let access = ModelAccess::find()?;
+    let mut problem = None;
     for merge_request in merge_requests.iter().filter(|mr| !mr.mine).take(limit) {
-        warm_one(project, merge_request, &access, &mut |_| {}).ok();
+        if let Err(error) = warm_one(project, merge_request, &access, &mut |_| {}) {
+            problem.get_or_insert_with(|| no_order_because(&error));
+        }
     }
+    problem
+}
+
+/// `no reading order: <why>`, one line, for a status.
+fn no_order_because(error: &anyhow::Error) -> String {
+    let why = format!("{error:#}");
+    format!("no reading order: {}", why.lines().next().unwrap_or(&why))
 }
 
 /// Warms one merge request by iid, for `changewalk --warm`.
@@ -111,11 +124,18 @@ fn order_target(project: &Project, merge_request: &MergeRequest) -> Option<Order
 }
 
 /// The reading order and notes, as the hand-off's `review` field: the
-/// cached order, made now when `make` is set, a model can be reached, and
-/// there is none yet. None when there is no order; quiet about why.
-pub fn review_for_hand_off(merge_request: &MergeRequest, make: bool) -> Option<serde_json::Value> {
-    let make = make && ModelAccess::find().is_some();
-    review(merge_request, make).ok().flatten()
+/// cached order, made now when `make` is set and a model can be reached.
+/// The second half says why there is no order when the making was tried
+/// and failed, for the launch message; it is None when there is simply
+/// nothing to hand over (an editor that reviews itself, no cache).
+pub fn review_for_hand_off(
+    merge_request: &MergeRequest,
+    make: bool,
+) -> (Option<serde_json::Value>, Option<String>) {
+    match review(merge_request, make) {
+        Ok(review) => (review, None),
+        Err(error) => (None, Some(no_order_because(&error))),
+    }
 }
 
 /// The reading order and notes of `merge_request`, as `changewalk review`

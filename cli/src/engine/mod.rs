@@ -640,7 +640,13 @@ fn widen_path() {
 /// The failure for a request the host refused or never answered: a 401 or
 /// 403 is a login problem, a 404 a missing thing, and no reply a network
 /// one. `what` says what was being done; `login` how to log in.
-pub(crate) fn http_failure(what: &str, error: ureq::Error, login: &str) -> Failure {
+pub(crate) fn http_failure(
+    forge: Forge,
+    host: &str,
+    what: &str,
+    error: ureq::Error,
+    login: &str,
+) -> Failure {
     match error {
         ureq::Error::Status(status, response) => {
             let body = response.into_string().unwrap_or_default();
@@ -658,7 +664,10 @@ pub(crate) fn http_failure(what: &str, error: ureq::Error, login: &str) -> Failu
         }
         transport @ ureq::Error::Transport(_) => Failure::new(
             Code::Network,
-            format!("{what}: {}", crate::forge::describe(&transport)),
+            format!(
+                "{what}: {}",
+                crate::forge::describe(forge, host, &transport)
+            ),
         )
         .hint("Check the network connection and the host's address."),
     }

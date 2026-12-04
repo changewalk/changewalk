@@ -7,7 +7,15 @@ use anyhow::{Context as _, Result, bail};
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// What a launch did: a line for the picker's status, and the file the
+/// editor writes once it has picked the review up, to wait on.
+pub struct Launched {
+    pub message: String,
+    pub ack: Option<Ack>,
+}
 
 /// Checks the branch out, hands the merge request to the editor as a file,
 /// and opens the diff. Returns a line saying what happened, for the picker's
@@ -16,7 +24,7 @@ use std::{
 /// The git work and the hand-off file are the same for every editor; only
 /// the launch URL and whether the model key is passed differ, which [`Ide`]
 /// answers.
-pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String> {
+pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launched> {
     let (merge_request, warning) = if merge_request.local {
         prepare_local(merge_request)?
     } else {
@@ -24,7 +32,10 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String
     };
     let merge_request = &merge_request;
 
-    let url = ide.review_url(&review_query(ide, merge_request)?);
+    let (mut query, no_review) = review_query(ide, merge_request)?;
+    let ack = Ack::new(ide)?;
+    query.push(("ack", ack.file.to_string_lossy().into_owned()));
+    let url = ide.review_url(&query);
 
     let mut open = Command::new("open");
     // Zed runs `changewalk` as a child for the review and its drafts, and a
@@ -57,18 +68,103 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<String
             ide.name(),
         )
     };
-    if let Some(warning) = warning {
+    // TODO(job 1): drop this once the Zed patches talk to GitHub.
+    let zed_on_github =
+        ide == Ide::Zed && !merge_request.local && merge_request.forge == forge::Forge::Github;
+    let zed_on_github = zed_on_github
+        .then(|| "threads and verdicts are not yet available in Zed for GitHub".to_string());
+    for note in [warning, no_review, zed_on_github].into_iter().flatten() {
         message.push_str(" · ");
-        message.push_str(&warning);
+        message.push_str(&note);
     }
-    Ok(message)
+    Ok(Launched {
+        message,
+        ack: acknowledges(ide).then_some(ack),
+    })
 }
+
+/// How long an editor has to pick a review up: enough for a cold start.
+const ACK_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Whether `ide`'s integration writes the `ack` file, so its silence means
+/// the review was not picked up.
+///
+/// TODO(job 1): Zed's patches do not write it yet. The one-line change is in
+/// the `zed://git/review` handler: once it has parsed the URL, write an empty
+/// file at the `ack` query parameter (only when its name starts `ack-` and it
+/// sits in a `changewalk` directory, as the VS Code extension checks). Then
+/// return true for Zed here too.
+fn acknowledges(ide: Ide) -> bool {
+    match ide {
+        Ide::VsCode | Ide::Cursor => true,
+        Ide::Zed => false,
+    }
+}
+
+/// A file the editor writes when it picks a review up. `open` succeeds as
+/// soon as macOS has passed the URL on, whether or not anything handled it;
+/// this is how the CLI finds out.
+pub struct Ack {
+    file: PathBuf,
+    ide: Ide,
+}
+
+impl Ack {
+    /// A fresh path, in the directory the hand-off goes in, with nothing
+    /// there yet.
+    fn new(ide: Ide) -> Result<Self> {
+        let dir = std::env::temp_dir().join("changewalk");
+        std::fs::create_dir_all(&dir).context("creating the temporary directory")?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let file = dir.join(format!("ack-{}-{nanos}", std::process::id()));
+        std::fs::remove_file(&file).ok();
+        Ok(Self { file, ide })
+    }
+
+    /// Waits for the editor to write the file. None when it did; else what
+    /// to tell the user. Blocks, so run it off the UI thread.
+    pub fn wait(self) -> Option<String> {
+        self.wait_for(ACK_TIMEOUT)
+    }
+
+    fn wait_for(self, timeout: Duration) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.file.exists() {
+                std::fs::remove_file(&self.file).ok();
+                return None;
+            }
+            if Instant::now() >= deadline {
+                return Some(self.unanswered());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn unanswered(&self) -> String {
+        let what = match self.ide {
+            Ide::Zed => "is this the changewalk build of Zed?",
+            Ide::VsCode | Ide::Cursor => "is the changewalk extension installed?",
+        };
+        format!(
+            "could not confirm {} opened the review; {what} Run `changewalk doctor`",
+            self.ide.name()
+        )
+    }
+}
+
+/// The review URL's query, and why the editor gets no reading order when
+/// it was due one.
+type ReviewQuery = (Vec<(&'static str, String)>, Option<String>);
 
 /// What the review URL tells the editor: the clone to open, the base to
 /// diff against when it is not the default branch's merge base, and the
 /// file that holds the change.
-fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<Vec<(&'static str, String)>> {
+fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<ReviewQuery> {
     let mut query = vec![("repo", merge_request.repo.to_string_lossy().into_owned())];
+    let mut no_review = None;
     if let Some(base) = review_base(merge_request) {
         query.push(("base", base));
     }
@@ -80,12 +176,15 @@ fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<Vec<(&'static 
         // Every editor is given the reading order and notes when they are
         // cached. One that runs no review of its own has them made now, so
         // it need not call the model; Zed is not kept waiting, and asks
-        // `changewalk review` itself when there are none.
-        let review = crate::warm::review_for_hand_off(merge_request, !ide.runs_review_in_editor());
+        // `changewalk review` itself when there are none. When the making is
+        // tried and fails, the cause is shown in the launch message.
+        let (review, problem) =
+            crate::warm::review_for_hand_off(merge_request, !ide.runs_review_in_editor());
+        no_review = problem;
         let file = write_merge_request_file(merge_request, review)?;
         query.push(("mr", file.to_string_lossy().into_owned()));
     }
-    Ok(query)
+    Ok((query, no_review))
 }
 
 /// The change as the host has it now, with its branch checked out, and a
@@ -261,9 +360,10 @@ fn check_out(merge_request: &MergeRequest) -> Result<Option<String>> {
             );
         }
         warning = Some(format!(
-            "{dirty_files} uncommitted file{} in {}; the diff includes them, so it differs from GitLab",
+            "{dirty_files} uncommitted file{} in {}; the diff includes them, so it differs from {}",
             if dirty_files == 1 { "" } else { "s" },
-            repo.display()
+            repo.display(),
+            merge_request.forge.name()
         ));
     }
     // Every remote branch is brought up to date: the diff is from the merge
@@ -506,13 +606,14 @@ mod tests {
         let keys = |ide| -> Vec<&str> {
             review_query(ide, &prepared)
                 .unwrap()
+                .0
                 .into_iter()
                 .map(|(key, _)| key)
                 .collect()
         };
         assert_eq!(keys(Ide::Zed), ["repo"]);
         assert_eq!(keys(Ide::VsCode), ["repo", "mr"]);
-        let query = review_query(Ide::Cursor, &prepared).unwrap();
+        let (query, _) = review_query(Ide::Cursor, &prepared).unwrap();
         assert!(query[1].1.ends_with("local-feature-work.json"), "{query:?}");
         let written: MergeRequest =
             serde_json::from_str(&fs::read_to_string(&query[1].1).unwrap()).unwrap();
@@ -530,6 +631,24 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The editor's acknowledgement is seen when it comes, and its absence
+    /// is reported with what to check.
+    #[test]
+    fn an_unacknowledged_launch_says_what_to_check() {
+        let ack = Ack::new(Ide::VsCode).unwrap();
+        fs::write(&ack.file, "").unwrap();
+        let file = ack.file.clone();
+        assert_eq!(ack.wait_for(Duration::from_millis(10)), None);
+        assert!(!file.exists());
+
+        let problem = Ack::new(Ide::Cursor)
+            .unwrap()
+            .wait_for(Duration::from_millis(10))
+            .unwrap();
+        assert!(problem.contains("Cursor"), "{problem}");
+        assert!(problem.contains("changewalk doctor"), "{problem}");
     }
 
     /// A local branch left over from an earlier review follows the remote

@@ -74,6 +74,22 @@ impl Forge {
         }
     }
 
+    /// The variables a token is read from, in order, before the CLI's login.
+    pub fn token_vars(self) -> &'static [&'static str] {
+        match self {
+            Forge::Gitlab => &["GITLAB_TOKEN"],
+            Forge::Github => &["GITHUB_TOKEN", "GH_TOKEN"],
+        }
+    }
+
+    /// The token scopes the tool needs, as a 403 hint.
+    fn token_scopes(self) -> &'static str {
+        match self {
+            Forge::Gitlab => "`api`",
+            Forge::Github => "`repo`, `read:org`",
+        }
+    }
+
     /// How the host names itself in a remote, for example `gitlab.com` or
     /// `gitlab.example.com`.
     fn matches_host(self, host: &str) -> bool {
@@ -382,15 +398,70 @@ fn agent_is_stale(last_used: u64, now: u64) -> bool {
         .is_none_or(|idle| idle >= AGENT_IDLE_FOR.as_secs())
 }
 
-/// Why a request failed, without its URL: the message already names the
-/// project, and a URL would push the cause off the end of a status line.
-pub fn describe(error: &ureq::Error) -> String {
+/// Why a request to `forge` at `host` failed, and what fixes it, without
+/// the URL: the message already names the project, and a URL would push
+/// the cause off the end of a status line. A refused token is also
+/// forgotten, with the username cached for it, so the next refresh asks
+/// for the token afresh and picks up a new login.
+pub fn describe(forge: Forge, host: &str, error: &ureq::Error) -> String {
+    if matches!(error, ureq::Error::Status(401, _)) {
+        forget_credentials(forge, host);
+    }
+    let env_token = forge
+        .token_vars()
+        .iter()
+        .copied()
+        .find(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()));
+    describe_failure(forge, host, error, env_token)
+}
+
+/// [`describe`] without its side effects. `env_token` names the variable
+/// the token came from, when it came from one.
+fn describe_failure(
+    forge: Forge,
+    host: &str,
+    error: &ureq::Error,
+    env_token: Option<&str>,
+) -> String {
+    let name = forge.name();
+    let login = format!("`{} auth login --hostname {host}`", forge.cli());
+    let fix = match env_token {
+        Some(var) => format!("check {var}, or unset it and run {login}"),
+        None => format!("run {login} or set {}", forge.token_vars().join(" or ")),
+    };
+    let token = env_token.unwrap_or("the token");
     match error {
-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(transport) => match transport.message() {
-            Some(message) => format!("{}: {message}", transport.kind()),
-            None => transport.kind().to_string(),
-        },
+        ureq::Error::Status(401, _) => {
+            format!("{name} refused {token} for {host} (HTTP 401); {fix}")
+        }
+        ureq::Error::Status(403, _) => format!(
+            "{name} denied access on {host} (HTTP 403): {token} may lack a scope ({}), or the rate limit was hit; {fix}",
+            forge.token_scopes()
+        ),
+        ureq::Error::Status(404, _) => {
+            format!("not found, or {token} cannot see it (HTTP 404)")
+        }
+        ureq::Error::Status(429, _) => {
+            format!("{name} is rate limiting requests (HTTP 429); try again in a minute")
+        }
+        ureq::Error::Status(code @ 500..=599, _) => {
+            format!("{host} had a server error (HTTP {code}); try again later")
+        }
+        ureq::Error::Status(code, _) => format!("HTTP {code} from {host}"),
+        ureq::Error::Transport(transport) => {
+            let detail = transport
+                .message()
+                .map_or_else(|| transport.kind().to_string(), str::to_string);
+            match transport.kind() {
+                ureq::ErrorKind::Dns => {
+                    format!("cannot find {host} ({detail}); check the network or VPN")
+                }
+                ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Io => {
+                    format!("cannot reach {host} ({detail}); check the network or VPN")
+                }
+                _ => format!("{}: {detail}", transport.kind()),
+            }
+        }
     }
 }
 
@@ -406,9 +477,7 @@ pub fn token_from_env_or_cli(
     vars: &[&str],
     cli_args: &[&str],
 ) -> Result<String> {
-    static TOKENS: std::sync::OnceLock<std::sync::Mutex<HashMap<(Forge, String), String>>> =
-        std::sync::OnceLock::new();
-    let tokens = TOKENS.get_or_init(Default::default);
+    let tokens = held_tokens();
     let key = (forge, host.to_string());
     if let Ok(held) = tokens.lock()
         && let Some(token) = held.get(&key)
@@ -420,6 +489,25 @@ pub fn token_from_env_or_cli(
         held.insert(key, token.clone());
     }
     Ok(token)
+}
+
+type HeldTokens = std::sync::Mutex<HashMap<(Forge, String), String>>;
+
+/// The tokens found so far this run, by host.
+fn held_tokens() -> &'static HeldTokens {
+    static TOKENS: std::sync::OnceLock<HeldTokens> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(Default::default)
+}
+
+/// Drops the token held for `host` and the username cached for it, after
+/// the host refused the token.
+fn forget_credentials(forge: Forge, host: &str) {
+    if let Ok(mut held) = held_tokens().lock() {
+        held.remove(&(forge, host.to_string()));
+    }
+    if let Some(file) = username_file(host) {
+        std::fs::remove_file(file).ok();
+    }
 }
 
 fn ask_for_token(forge: Forge, host: &str, vars: &[&str], cli_args: &[&str]) -> Result<String> {
@@ -441,7 +529,7 @@ fn ask_for_token(forge: Forge, host: &str, vars: &[&str], cli_args: &[&str]) -> 
     let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !output.status.success() || token.is_empty() {
         bail!(
-            "no {} token for {host}; run `{cli} auth login` or set {}",
+            "no {} token for {host}; run `{cli} auth login --hostname {host}` or set {}",
             forge.name(),
             vars.join(" or ")
         );
@@ -452,17 +540,43 @@ fn ask_for_token(forge: Forge, host: &str, vars: &[&str], cli_args: &[&str]) -> 
 #[derive(Deserialize, Serialize)]
 struct CachedUser {
     host: String,
+    /// A hash of the token the name was asked with, so a new login asks
+    /// again. The token itself is never written.
+    #[serde(default)]
+    token_hash: String,
     username: String,
 }
 
-/// The logged-in user's name, cached since it never changes. `ask` runs
-/// only on the first call for a host.
-pub fn username(host: &str, ask: impl FnOnce() -> Result<String>) -> Result<String> {
-    let file = cache_dir().map(|dir| dir.join(format!("user-{host}.json")));
+fn username_file(host: &str) -> Option<PathBuf> {
+    Some(cache_dir()?.join(format!("user-{host}.json")))
+}
+
+/// A SHA-1 of the token, hex: stable across runs, and the token cannot be
+/// read back out of it.
+fn token_hash(token: &str) -> String {
+    use sha1::{Digest as _, Sha1};
+    format!("{:x}", Sha1::digest(token.as_bytes()))
+}
+
+/// The logged-in user's name, cached for `host` and `token`, since it does
+/// not change while the login does not. `ask` runs only when nothing is
+/// cached for the pair.
+pub fn username(host: &str, token: &str, ask: impl FnOnce() -> Result<String>) -> Result<String> {
+    username_at(username_file(host), host, token, ask)
+}
+
+fn username_at(
+    file: Option<PathBuf>,
+    host: &str,
+    token: &str,
+    ask: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    let hash = token_hash(token);
     if let Some(file) = &file
         && let Ok(text) = std::fs::read_to_string(file)
         && let Ok(user) = serde_json::from_str::<CachedUser>(&text)
         && user.host == host
+        && user.token_hash == hash
     {
         return Ok(user.username);
     }
@@ -470,6 +584,7 @@ pub fn username(host: &str, ask: impl FnOnce() -> Result<String>) -> Result<Stri
     if let Some(file) = file {
         let cached = CachedUser {
             host: host.to_string(),
+            token_hash: hash,
             username: username.clone(),
         };
         if let Ok(text) = serde_json::to_string(&cached) {
@@ -862,6 +977,57 @@ mod tests {
     fn each_forge_writes_a_number_its_own_way() {
         assert_eq!(Forge::Gitlab.number(12), "!12");
         assert_eq!(Forge::Github.number(12), "#12");
+    }
+
+    fn status(code: u16) -> ureq::Error {
+        ureq::Error::Status(code, ureq::Response::new(code, "", "").unwrap())
+    }
+
+    /// A refused token names the host and the login that fixes it, or the
+    /// variable the token came from.
+    #[test]
+    fn a_refused_token_says_how_to_fix_it() {
+        let host = "gitlab.example.com";
+        assert_eq!(
+            describe_failure(Forge::Gitlab, host, &status(401), None),
+            "GitLab refused the token for gitlab.example.com (HTTP 401); \
+             run `glab auth login --hostname gitlab.example.com` or set GITLAB_TOKEN"
+        );
+        assert_eq!(
+            describe_failure(Forge::Github, "github.com", &status(401), Some("GH_TOKEN")),
+            "GitHub refused GH_TOKEN for github.com (HTTP 401); \
+             check GH_TOKEN, or unset it and run `gh auth login --hostname github.com`"
+        );
+        let denied = describe_failure(Forge::Github, "github.com", &status(403), None);
+        assert!(
+            denied.contains("HTTP 403") && denied.contains("`repo`"),
+            "{denied}"
+        );
+        assert_eq!(
+            describe_failure(Forge::Gitlab, host, &status(404), None),
+            "not found, or the token cannot see it (HTTP 404)"
+        );
+        assert!(describe_failure(Forge::Gitlab, host, &status(503), None).contains("server error"));
+    }
+
+    /// The cached username belongs to one token: a new login asks again,
+    /// and the token is never written to the cache.
+    #[test]
+    fn the_username_cache_follows_the_token() {
+        let file =
+            std::env::temp_dir().join(format!("changewalk-user-{}.json", std::process::id()));
+        std::fs::remove_file(&file).ok();
+        let ask = |name: &'static str| move || Ok(name.to_string());
+        let cached = |token, name| username_at(Some(file.clone()), "h", token, ask(name)).unwrap();
+
+        assert_eq!(cached("first-token", "alice"), "alice");
+        // Same token: the cache answers, and `ask` is not consulted.
+        assert_eq!(cached("first-token", "unused"), "alice");
+        // Another login: asked again.
+        assert_eq!(cached("second-token", "bob"), "bob");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("second-token"), "{text}");
+        std::fs::remove_file(&file).ok();
     }
 
     /// Requests in one burst share an agent; the next burst after a gap,

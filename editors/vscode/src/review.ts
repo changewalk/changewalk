@@ -3,6 +3,7 @@
 // extension.ts; the Git-extension wrapper in git.ts.
 
 import { execFile } from "child_process";
+import * as nodePath from "path";
 import { promisify } from "util";
 import { Handoff } from "./handoff";
 
@@ -15,6 +16,9 @@ export interface ReviewLaunch {
   repo?: string;
   /** What to diff against. Falls back to the target branch. */
   base?: string;
+  /** A file to write once the review is picked up, so the CLI knows the
+   *  launch reached the extension. */
+  ack?: string;
 }
 
 /** A file the change touched. `added` files have no content at the base, so
@@ -36,7 +40,24 @@ export function parseReviewUri(path: string, query: string): ReviewLaunch {
   if (!mr) {
     throw new Error("the review URL has no mr= hand-off file");
   }
-  return { mr, repo: params.get("repo") ?? undefined, base: params.get("base") ?? undefined };
+  return {
+    mr,
+    repo: params.get("repo") ?? undefined,
+    base: params.get("base") ?? undefined,
+    ack: params.get("ack") ?? undefined,
+  };
+}
+
+/** Whether `file` is an acknowledgement the CLI could have asked for: an
+ *  absolute `ack-…` file in a `changewalk` directory. A URL can come from
+ *  anywhere, so it must not name any other file to write. */
+export function ackFileIsSafe(file: string): boolean {
+  return (
+    nodePath.isAbsolute(file) &&
+    nodePath.basename(nodePath.dirname(file)) === "changewalk" &&
+    /^ack-[\w-]+$/.test(nodePath.basename(file)) &&
+    nodePath.normalize(file) === file
+  );
 }
 
 /** What to diff the change against when the launch did not say. */

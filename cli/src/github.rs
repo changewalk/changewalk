@@ -39,7 +39,7 @@ pub(crate) fn token(host: &str) -> Result<String> {
     forge::token_from_env_or_cli(
         Forge::Github,
         host,
-        &["GITHUB_TOKEN", "GH_TOKEN"],
+        Forge::Github.token_vars(),
         &["auth", "token", "--hostname", host],
     )
 }
@@ -55,14 +55,19 @@ fn get(url: &str, token: &str) -> ureq::Request {
 
 /// The logged-in user's login, cached since it never changes.
 fn username(host: &str, token: &str) -> Result<String> {
-    forge::username(host, || {
+    forge::username(host, token, || {
         #[derive(Deserialize)]
         struct User {
             login: String,
         }
         let user: User = get(&format!("{}/user", api_root(host)), token)
             .call()
-            .context("asking GitHub who the token belongs to")?
+            .map_err(|error| {
+                anyhow!(
+                    "asking GitHub who the token belongs to: {}",
+                    forge::describe(Forge::Github, host, &error)
+                )
+            })?
             .into_json()
             .context("the user reply is not the expected JSON")?;
         Ok(user.login)
@@ -163,7 +168,7 @@ pub fn fetch_merge_request(project: &Project, iid: u64) -> Result<MergeRequest> 
         anyhow!(
             "fetching #{iid} from {}: {}",
             project.path,
-            forge::describe(&error)
+            forge::describe(project.forge, &project.host, &error)
         )
     })?
     .into_json()
@@ -194,7 +199,7 @@ fn search_numbers(project: &Project, token: &str, qualifier: &str) -> Result<Has
             anyhow!(
                 "searching {} for {qualifier}: {}",
                 project.path,
-                forge::describe(&error)
+                forge::describe(project.forge, &project.host, &error)
             )
         })?
         .into_json()
@@ -249,7 +254,7 @@ pub fn fetch_lists(project: &Project, role: Role) -> Result<Vec<MergeRequest>> {
         anyhow!(
             "listing pull requests for {}: {}",
             project.path,
-            forge::describe(&error)
+            forge::describe(project.forge, &project.host, &error)
         )
     })?
     .into_json()
@@ -366,7 +371,7 @@ pub fn fetch_details(project: &Project, iids: &[u64]) -> Result<HashMap<u64, Det
             anyhow!(
                 "fetching details for {}: {}",
                 project.path,
-                forge::describe(&error)
+                forge::describe(project.forge, &project.host, &error)
             )
         })?
         .into_json()

@@ -35,6 +35,9 @@ enum FetchStage {
     /// neither waits on the other.
     Local(Vec<MergeRequest>),
     Done,
+    /// Something worth a word after the list is done, such as why the
+    /// reading orders could not be warmed.
+    Notice(String),
 }
 
 type FetchResult = (Project, Result<FetchStage>);
@@ -91,6 +94,11 @@ struct Picker {
     /// The launch in progress, which runs on its own thread because the
     /// fetch and checkout take a moment.
     launching: Option<Receiver<Result<String>>>,
+    /// Says, a few seconds after a launch, that the editor never picked the
+    /// review up.
+    unacknowledged: Option<Receiver<String>>,
+    /// What to repeat after each refresh, such as the repositories skipped.
+    notice: Option<String>,
     /// Whether the key help is open over the description.
     show_help: bool,
     /// When the picker started, which paces the refresh spinner.
@@ -102,7 +110,9 @@ struct Picker {
 /// for `projects`. With nothing cached the first fetch runs at once, since
 /// an empty list would say nothing. `config` holds the host and editor the
 /// help menu can switch; `app` is the editor's bundle, with any `--app`
-/// override already folded in.
+/// override already folded in. `notice` is said in the status after each
+/// refresh.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     cached: Vec<MergeRequest>,
     projects: Vec<Project>,
@@ -111,6 +121,7 @@ pub fn run(
     title: String,
     config: crate::config::Config,
     app: PathBuf,
+    notice: Option<String>,
 ) -> Result<()> {
     let nothing_cached = cached.is_empty();
     let mut picker = Picker {
@@ -119,7 +130,7 @@ pub fn run(
         description_scroll: 0,
         description_max_scroll: std::cell::Cell::new(0),
         title,
-        status: "press r to refresh".into(),
+        status: with_notice("press r to refresh".into(), notice.as_deref()),
         pending_fetches: 0,
         default_branches,
         last_opened: forge::last_opened(),
@@ -131,6 +142,8 @@ pub fn run(
         help_row: 0,
         fetches: None,
         launching: None,
+        unacknowledged: None,
+        notice,
         show_help: false,
         started: Instant::now(),
     };
@@ -152,6 +165,7 @@ impl Picker {
         loop {
             self.receive();
             self.receive_launch();
+            self.receive_unacknowledged();
             terminal.draw(|frame| self.draw(frame))?;
             if !event::poll(Duration::from_millis(100))? {
                 continue;
@@ -208,10 +222,11 @@ impl Picker {
                                 merge_request.source_branch
                             );
                         } else {
-                            Command::new("open")
-                                .arg(&merge_request.web_url)
-                                .status()
-                                .ok();
+                            let opened = Command::new("open").arg(&merge_request.web_url).output();
+                            if let Some(why) = open_failure(&opened) {
+                                self.status =
+                                    format!("could not open {}: {why}", merge_request.web_url);
+                            }
                         }
                     }
                 }
@@ -238,14 +253,37 @@ impl Picker {
         self.status = format!("opening {} in {}…", label(&merge_request), self.ide.name());
         self.last_opened = Some(forge::remember_opened(&merge_request));
         let (sender, receiver) = mpsc::channel();
+        let (unacknowledged, silence) = mpsc::channel();
         let ide = self.ide;
         let app = self.app.clone();
-        thread::spawn(move || {
-            sender
-                .send(crate::launch::open(ide, &merge_request, &app))
-                .ok();
-        });
+        thread::spawn(
+            move || match crate::launch::open(ide, &merge_request, &app) {
+                Ok(launched) => {
+                    sender.send(Ok(launched.message)).ok();
+                    if let Some(problem) = launched.ack.and_then(crate::launch::Ack::wait) {
+                        unacknowledged.send(problem).ok();
+                    }
+                }
+                Err(error) => {
+                    sender.send(Err(error)).ok();
+                }
+            },
+        );
         self.launching = Some(receiver);
+        self.unacknowledged = Some(silence);
+    }
+
+    /// Says so when the editor did not pick the last launch up.
+    fn receive_unacknowledged(&mut self) {
+        let Some(receiver) = &self.unacknowledged else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(problem) => self.status = problem,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.unacknowledged = None;
     }
 
     /// Whether to warm Zed's order cache on a refresh. Only Zed reads it;
@@ -411,7 +449,9 @@ impl Picker {
                         .ok()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(5);
-                    crate::warm::warm_order_cache(&project, &list, count);
+                    if let Some(problem) = crate::warm::warm_order_cache(&project, &list, count) {
+                        send(Ok(FetchStage::Notice(problem)));
+                    }
                 }
             });
         }
@@ -514,10 +554,19 @@ impl Picker {
                         FetchStage::Done => {
                             self.pending_fetches = self.pending_fetches.saturating_sub(1);
                             if self.pending_fetches == 0 && !self.status.starts_with("could not") {
-                                self.status = format!(
+                                let refreshed = format!(
                                     "refreshed {}",
                                     local_time(&chrono::Local::now().to_rfc3339())
                                 );
+                                self.status = with_notice(refreshed, self.notice.as_deref());
+                            }
+                            continue;
+                        }
+                        // One line per refresh, however many projects
+                        // had the same trouble.
+                        FetchStage::Notice(text) => {
+                            if !self.status.contains(&text) {
+                                self.status = format!("{} · {text}", self.status);
                             }
                             continue;
                         }
@@ -909,6 +958,35 @@ fn in_sections(
 
 /// What to call a change in a sentence: its number, or the name of a local
 /// branch, which has none.
+/// `status`, followed by `notice` when there is one.
+fn with_notice(status: String, notice: Option<&str>) -> String {
+    match notice {
+        Some(notice) => format!("{status} · {notice}"),
+        None => status,
+    }
+}
+
+/// Why `open` could not open a page, or None when it did.
+fn open_failure(opened: &std::io::Result<std::process::Output>) -> Option<String> {
+    match opened {
+        Err(error) => Some(format!("running open: {error}")),
+        Ok(output) if !output.status.success() => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Some(
+                stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map_or_else(
+                        || format!("open exited with {}", output.status),
+                        str::to_string,
+                    ),
+            )
+        }
+        Ok(_) => None,
+    }
+}
+
 fn label(merge_request: &MergeRequest) -> String {
     if merge_request.local {
         merge_request.source_branch.clone()
@@ -1275,6 +1353,8 @@ mod tests {
                 at: "2026-10-19T11:32:00+01:00".into(),
             }),
             launching: None,
+            unacknowledged: None,
+            notice: None,
             show_help: false,
             started: Instant::now(),
         };
@@ -1360,6 +1440,8 @@ mod tests {
             fetches: None,
             last_opened: None,
             launching: None,
+            unacknowledged: None,
+            notice: None,
             show_help: true,
             started: Instant::now(),
         };
@@ -1406,6 +1488,8 @@ mod tests {
             fetches: None,
             last_opened: None,
             launching: None,
+            unacknowledged: None,
+            notice: None,
             show_help: false,
             started: Instant::now(),
         }

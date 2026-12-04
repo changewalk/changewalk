@@ -111,10 +111,18 @@ fn main() -> Result<()> {
     } else {
         Role::Reviewer
     };
-    let projects = repositories(args.repos)?
-        .iter()
-        .map(|repo| Project::discover(repo, config.forge))
-        .collect::<Result<Vec<_>>>()?;
+    let (projects, skipped) = usable_projects(repositories(args.repos)?, config.forge);
+    if projects.is_empty() {
+        anyhow::bail!("no usable repository:\n  {}", skipped.join("\n  "));
+    }
+    // Said on stderr, which outlives the picker's screen, and in its status.
+    for reason in &skipped {
+        eprintln!("skipped {reason}");
+    }
+    let skipped = (!skipped.is_empty()).then(|| match skipped.as_slice() {
+        [one] => format!("skipped {one}"),
+        many => format!("skipped {} repositories; see stderr", many.len()),
+    });
     let default_branches: HashMap<PathBuf, String> = projects
         .iter()
         .map(|project| (project.repo.clone(), project.default_branch.clone()))
@@ -163,10 +171,23 @@ fn main() -> Result<()> {
                     .find_map(|project| forge::fetch_merge_request(project, iid).ok())
             })
             .with_context(|| format!("no change {iid} in the listed projects"))?;
-        println!("{}", launch::open(config.ide, &merge_request, &app)?);
+        let launched = launch::open(config.ide, &merge_request, &app)?;
+        println!("{}", launched.message);
+        if let Some(problem) = launched.ack.and_then(launch::Ack::wait) {
+            eprintln!("{problem}");
+        }
         return Ok(());
     }
-    picker::run(cached, projects, role, default_branches, title, config, app)
+    picker::run(
+        cached,
+        projects,
+        role,
+        default_branches,
+        title,
+        config,
+        app,
+        skipped,
+    )
 }
 
 /// Forgets the saved configuration and clears the cache, as asked. Each is
@@ -237,8 +258,10 @@ fn confirm(prompt: &str) -> Result<bool> {
     Ok(answer == "y" || answer == "yes")
 }
 
+/// The repositories asked for, as given: whether each is usable is
+/// [`usable_projects`]' question.
 fn repositories(args: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-    let repos = if !args.is_empty() {
+    Ok(if !args.is_empty() {
         args
     } else if let Some(configured) = std::env::var_os("CHANGEWALK_REPOS")
         .or_else(|| std::env::var_os("DIFFWALK_REPOS"))
@@ -252,14 +275,34 @@ fn repositories(args: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
             .collect()
     } else {
         vec![std::env::current_dir().context("reading the current directory")?]
-    };
-    repos
-        .into_iter()
-        .map(|repo| {
-            repo.canonicalize()
-                .with_context(|| format!("repository {} does not exist", repo.display()))
-        })
-        .collect()
+    })
+}
+
+/// The project behind each repository that has one, and a reason for each
+/// that does not: gone, or with no usable `origin`. One bad entry in
+/// `CHANGEWALK_REPOS` should not stop the others being listed.
+fn usable_projects(repos: Vec<PathBuf>, fallback: forge::Forge) -> (Vec<Project>, Vec<String>) {
+    let mut projects = Vec::new();
+    let mut skipped = Vec::new();
+    for repo in repos {
+        let project = repo
+            .canonicalize()
+            .with_context(|| format!("{} does not exist", repo.display()))
+            .and_then(|repo| Project::discover(&repo, fallback));
+        match project {
+            Ok(project) => projects.push(project),
+            // The outer context names the repository; the root says why.
+            Err(error) => skipped.push(match error.chain().nth(1) {
+                Some(cause) => format!("{error}: {}", first_line(&cause.to_string())),
+                None => error.to_string(),
+            }),
+        }
+    }
+    (projects, skipped)
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or(text)
 }
 
 pub fn expand_home(path: &str) -> PathBuf {
@@ -287,5 +330,45 @@ mod tests {
         let args = Args::try_parse_from(["changewalk", "threads", "--handoff", "f.json"]).unwrap();
         assert!(matches!(args.command, Some(Command::Engine(_))));
         assert!(args.repos.is_empty());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A missing repository and one with no origin are skipped with a
+    /// reason each; the good one is still listed.
+    #[test]
+    fn unusable_repositories_are_skipped_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!("changewalk-repos-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let good = dir.join("good");
+        let bare = dir.join("no-origin");
+        for repo in [&good, &bare] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q"]);
+        }
+        git(
+            &good,
+            &["remote", "add", "origin", "git@gitlab.com:group/good.git"],
+        );
+
+        let (projects, skipped) = usable_projects(
+            vec![dir.join("gone"), bare.clone(), good.clone()],
+            forge::Forge::Gitlab,
+        );
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].path, "group/good");
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(skipped[0].contains("gone does not exist"), "{skipped:?}");
+        assert!(skipped[1].contains("has no origin remote"), "{skipped:?}");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

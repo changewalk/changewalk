@@ -1,16 +1,18 @@
 // changewalk thin client for VS Code and Cursor.
 //
 // The CLI checks the change's branch out, writes it as JSON, and opens
-//   vscode://changewalk.changewalk/review?repo=<dir>&base=<ref>&mr=<file>
+//   vscode://changewalk.changewalk/review?repo=<dir>&base=<ref>&mr=<file>&ack=<file>
 // (Cursor uses the cursor:// scheme; the handler is the same). We read the
 // hand-off, open an ordered multi-file diff of the change, and open the review
 // session: threads, notes, drafts, verdicts, and the description panel.
 
 import * as vscode from "vscode";
+import { promises as fs } from "fs";
 import * as path from "path";
 import { Handoff, OrderedFile, changeNumber, readHandoff } from "./handoff";
 import { GitApi, activateGitExtension } from "./git";
-import { ReviewLaunch, changedFiles, fallbackBase, order, parseReviewUri, resolveBase } from "./review";
+import { EngineError } from "./engine";
+import { ReviewLaunch, ackFileIsSafe, changedFiles, fallbackBase, order, parseReviewUri, resolveBase } from "./review";
 import { ReviewSession } from "./session";
 
 /** A URI scheme whose content is always empty, for the base side of an
@@ -79,7 +81,13 @@ export function deactivate(): void {
 }
 
 async function handleUri(uri: vscode.Uri): Promise<void> {
-  await openReview(parseReviewUri(uri.path, uri.query));
+  const launch = parseReviewUri(uri.path, uri.query);
+  // Told first: the CLI only needs to know the launch arrived, and any
+  // failure past here is reported in the editor.
+  if (launch.ack && ackFileIsSafe(launch.ack)) {
+    await fs.writeFile(launch.ack, "", { flag: "wx" }).catch(() => undefined);
+  }
+  await openReview(launch);
 }
 
 async function openReview(launch: ReviewLaunch): Promise<void> {
@@ -90,7 +98,7 @@ async function openReview(launch: ReviewLaunch): Promise<void> {
   }
   const git = await activateGitExtension();
   if (!git) {
-    throw new Error("VS Code's Git extension is not available; cannot show the diff");
+    throw new SetupError("the Git extension is not available, so the diff cannot be shown; enable the built-in Git extension");
   }
 
   const baseRef = launch.base ?? fallbackBase(handoff.target_branch);
@@ -173,7 +181,32 @@ function firstWorkspaceFolder(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
+/** A failure the editor's setup causes, not the change. */
+class SetupError extends Error {}
+
+const RUN_DOCTOR = "Run changewalk doctor";
+
+/** Engine error codes whose cause is the editor's setup, not the change:
+ *  a login to renew, a missing or unrunnable CLI, a schema mismatch. These
+ *  offer the doctor button; a host or network error does not. */
+const SETUP_CODES = new Set(["auth", "schema", "cli_missing", "handoff"]);
+
+/** Shows an error. One the setup causes offers to run `changewalk doctor`,
+ *  which checks the tools and logins the review needs. */
 function reportError(error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
-  void vscode.window.showErrorMessage(`changewalk: ${message}`);
+  const message = `changewalk: ${error instanceof Error ? error.message : String(error)}`;
+  const fromSetup =
+    error instanceof SetupError ||
+    (error instanceof EngineError && SETUP_CODES.has(error.code));
+  if (!fromSetup) {
+    void vscode.window.showErrorMessage(message);
+    return;
+  }
+  void vscode.window.showErrorMessage(message, RUN_DOCTOR).then((choice) => {
+    if (choice === RUN_DOCTOR) {
+      const terminal = vscode.window.createTerminal("changewalk doctor");
+      terminal.show();
+      terminal.sendText("changewalk doctor");
+    }
+  });
 }

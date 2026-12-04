@@ -83,7 +83,16 @@ impl GitHub {
             Some(body) => request.send_json(body),
             None => request.call(),
         };
-        reply.map_err(|error| http_failure(what, error, &login_hint(&self.host)).into())
+        reply.map_err(|error| {
+            http_failure(
+                crate::forge::Forge::Github,
+                &self.host,
+                what,
+                error,
+                &login_hint(&self.host),
+            )
+            .into()
+        })
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self, url: &str, what: &str) -> Result<T> {
@@ -137,7 +146,7 @@ impl GitHub {
     }
 
     fn login(&self) -> Result<String> {
-        forge::username(&self.host, || {
+        forge::username(&self.host, &self.token, || {
             #[derive(Deserialize)]
             struct User {
                 login: String,

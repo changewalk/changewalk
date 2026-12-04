@@ -23,14 +23,14 @@ pub(crate) fn token(host: &str) -> Result<String> {
     forge::token_from_env_or_cli(
         Forge::Gitlab,
         host,
-        &["GITLAB_TOKEN"],
+        Forge::Gitlab.token_vars(),
         &["config", "get", "token", "--host", host],
     )
 }
 
 /// The logged-in user's name, cached since it never changes.
 fn username(host: &str, token: &str) -> Result<String> {
-    forge::username(host, || {
+    forge::username(host, token, || {
         #[derive(Deserialize)]
         struct User {
             username: String,
@@ -39,7 +39,12 @@ fn username(host: &str, token: &str) -> Result<String> {
             .get(&format!("https://{host}/api/v4/user"))
             .set("PRIVATE-TOKEN", token)
             .call()
-            .context("asking GitLab who the token belongs to")?
+            .map_err(|error| {
+                anyhow!(
+                    "asking GitLab who the token belongs to: {}",
+                    forge::describe(Forge::Gitlab, host, &error)
+                )
+            })?
             .into_json()
             .context("the user reply is not the expected JSON")?;
         Ok(user.username)
@@ -56,7 +61,7 @@ pub fn fetch_merge_request(project: &Project, iid: u64) -> Result<MergeRequest> 
             anyhow!(
                 "fetching !{iid} from {}: {}",
                 project.path,
-                forge::describe(&error)
+                forge::describe(project.forge, &project.host, &error)
             )
         })?
         .into_json()
@@ -85,7 +90,7 @@ pub fn fetch_lists(project: &Project, role: Role) -> Result<Vec<MergeRequest>> {
                 anyhow!(
                     "listing merge requests for {}: {}",
                     project.path,
-                    forge::describe(&error)
+                    forge::describe(project.forge, &project.host, &error)
                 )
             })?
             .into_json()
@@ -189,7 +194,7 @@ pub fn fetch_details(project: &Project, known: &[(u64, u64)]) -> Result<HashMap<
                 anyhow!(
                     "fetching details for {}: {}",
                     project.path,
-                    forge::describe(&error)
+                    forge::describe(project.forge, &project.host, &error)
                 )
             })?
             .into_json()

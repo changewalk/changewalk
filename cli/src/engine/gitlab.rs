@@ -96,7 +96,16 @@ impl GitLab {
             Some(body) => request.send_json(body),
             None => request.call(),
         };
-        reply.map_err(|error| http_failure(what, error, &login_hint(&self.host)).into())
+        reply.map_err(|error| {
+            http_failure(
+                crate::forge::Forge::Gitlab,
+                &self.host,
+                what,
+                error,
+                &login_hint(&self.host),
+            )
+            .into()
+        })
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self, url: &str, what: &str) -> Result<T> {
@@ -111,7 +120,13 @@ impl GitLab {
             .set("Authorization", &format!("Bearer {}", self.token))
             .send_json(json!({ "query": query }))
             .map_err(|error| {
-                anyhow::Error::from(http_failure(what, error, &login_hint(&self.host)))
+                anyhow::Error::from(http_failure(
+                    crate::forge::Forge::Gitlab,
+                    &self.host,
+                    what,
+                    error,
+                    &login_hint(&self.host),
+                ))
             })?
             .into_json()
             .with_context(|| format!("{what}: the reply is not the expected JSON"))

@@ -10,12 +10,22 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase } from "../review";
+import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase, ackFileIsSafe } from "../review";
 import { changeNumber, readHandoff, schemaProblem, Handoff } from "../handoff";
 
 test("parseReviewUri reads repo, base, and mr", () => {
   const launch = parseReviewUri("/review", "repo=%2Ftmp%2Fclone&base=origin%2Fmain&mr=%2Ftmp%2F7.json");
-  assert.deepEqual(launch, { mr: "/tmp/7.json", repo: "/tmp/clone", base: "origin/main" });
+  assert.deepEqual(launch, { mr: "/tmp/7.json", repo: "/tmp/clone", base: "origin/main", ack: undefined });
+});
+
+test("parseReviewUri reads the ack file, which must be one the CLI could have asked for", () => {
+  const launch = parseReviewUri("/review", "mr=%2Ftmp%2F7.json&ack=%2Ftmp%2Fchangewalk%2Fack-12-34");
+  assert.equal(launch.ack, "/tmp/changewalk/ack-12-34");
+  assert.ok(ackFileIsSafe("/tmp/changewalk/ack-12-34"));
+  assert.ok(!ackFileIsSafe("/tmp/changewalk/../.zshrc"));
+  assert.ok(!ackFileIsSafe("/home/me/.zshrc"));
+  assert.ok(!ackFileIsSafe("/tmp/other/ack-1"));
+  assert.ok(!ackFileIsSafe("changewalk/ack-1"));
 });
 
 test("parseReviewUri leaves repo and base undefined when absent", () => {
