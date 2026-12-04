@@ -44,25 +44,39 @@ jobs:
       - name: Build the release binary
         run: cargo build --release
 
+  # The CLI drives macOS apps in practice, so run its tests there too.
+  cli-macos:
+    name: CLI — test on macOS
+    runs-on: macos-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artefacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run the tests
+        run: cargo test --all-features
+
   # Stage 2, job 1: the Zed review flow. It is not a buildable extension but a
   # patch series compiled into Zed, so the cheap, meaningful check is that the
-  # series still applies onto the CURRENT upstream Zed release, resolved fresh
-  # at run time (a deliberately moving target). This builds nothing, so it
-  # finishes in seconds, fetching only the touched crates.
-  #
-  # Because the target moves, a green commit can later go red when Zed
-  # publishes a release that conflicts with the patches, with no change here.
-  # That is intended: red means "refresh the series (script/sync-zed.sh)".
+  # series applies onto the PINNED upstream (editors/zed-patches/UPSTREAM).
+  # This builds nothing, so it finishes in seconds, fetching only the touched
+  # crates. The pin keeps a red check here caused by the change itself; the
+  # weekly zed-latest.yml watches for new Zed releases instead.
   zed:
-    name: Zed — patches apply onto latest release
+    name: Zed — patches apply onto pinned upstream
     needs: cli
     runs-on: ubuntu-latest
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      - name: Assert the patch series applies onto the latest Zed release
-        run: script/check-zed-patches.sh --latest-release
+      - name: Assert the patch series applies onto the pinned Zed
+        run: script/check-zed-patches.sh
 
   # Stage 2, job 2: the VS Code extension — typecheck, unit tests, bundle, and
   # the in-editor integration test inside a real, downloaded VS Code.
@@ -98,6 +112,9 @@ jobs:
 
       - name: Bundle the extension
         run: npm run build
+
+      - name: Package the extension (.vsix)
+        run: npm run package
 
       - name: Install the libraries a headless editor needs
         run: |

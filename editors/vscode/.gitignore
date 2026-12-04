@@ -3,3 +3,5 @@ out/
 out-test/
 *.vsix
 .vscode-test/
+# Copied from the repository root by `npm run package`.
+LICENSE

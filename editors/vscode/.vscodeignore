@@ -1,11 +1,15 @@
 .vscode/**
+.vscode-test/**
 src/**
 out-test/**
 node_modules/**
+images/**
+!images/icon.png
 esbuild.js
 tsconfig.json
 tsconfig.test.json
+package-lock.json
+.gitignore
 **/*.map
 **/*.ts
-.gitignore
-*.vsix
+**/*.vsix

@@ -1,0 +1,53 @@
+# Called by release.yml (cargo-dist's publish-jobs) once the GitHub release
+# exists: publishes the same .vsix to the VS Code Marketplace (VS Code) and
+# Open VSX (Cursor). Each store is skipped, with a warning, while its token
+# secret is unset:
+#   VSCE_PAT  Azure DevOps token with Marketplace "Manage" scope for the
+#             `changewalk` publisher.
+#   OVSX_PAT  open-vsx.org access token for the `changewalk` namespace.
+name: Release — publish the VS Code extension
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  publish:
+    name: Publish the .vsix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download the .vsix
+        uses: actions/download-artifact@v8
+        with:
+          name: artifacts-vsix
+          path: vsix
+
+      - name: Publish to the VS Code Marketplace
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "::warning::VSCE_PAT is not set; not publishing to the VS Code Marketplace."
+            exit 0
+          fi
+          npx --yes @vscode/vsce@4 publish --packagePath vsix/*.vsix
+
+      - name: Publish to Open VSX
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::warning::OVSX_PAT is not set; not publishing to Open VSX."
+            exit 0
+          fi
+          npx --yes ovsx@1 publish vsix/*.vsix

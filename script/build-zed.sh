@@ -4,8 +4,8 @@
 #
 # Build the Zed app that changewalk drives, from this repository alone.
 #
-# There is no separate Zed fork. The review-flow changes live here as a patch
-# series under editors/zed-patches/. This script:
+# The review-flow changes live here as a patch series under
+# editors/zed-patches/. This script:
 #
 #   1. Reads the pinned upstream ref from editors/zed-patches/UPSTREAM.
 #   2. Clones upstream Zed (zed-industries/zed) at that ref into a build dir
@@ -14,8 +14,11 @@
 #   4. Builds the release bundle with upstream Zed's bundler for this OS
 #      (bundle-mac / bundle-linux / bundle-freebsd).
 #
-# The build dir is self-contained, so once a build works you can delete the
-# old ~/Repos/changewalk/zed fork entirely.
+# On macOS the result is its own app, "Zed changewalk.app" (bundle ID
+# io.github.changewalk.zed, URL scheme zed-changewalk://), installed into
+# ~/Applications without admin rights. It sits beside your own Zed: it does
+# not replace it, and its auto-updater is off (an update would install stock
+# Zed over it). Run this script again to update it.
 #
 # Prerequisites:
 #   - git and a Rust toolchain (rustup/cargo) on PATH.
@@ -23,15 +26,16 @@
 #     "missing Metal Toolchain", run once:
 #         xcodebuild -downloadComponent MetalToolchain
 #   - Linux: upstream's build deps (run script/linux in the build dir once).
-#   On macOS the build also installs to /Applications (bundle-mac -i, enabled
-#   by patch 0004). On Linux/FreeBSD the bundle is written under the build dir
-#   and you install it yourself; the path is printed at the end.
+#   On macOS the build installs with bundle-mac -i (patch 0004) into
+#   ZED_INSTALL_DIR. On Linux/FreeBSD the bundle is written under the build
+#   dir and you install it yourself; the path is printed at the end.
 #
 # Environment overrides:
-#   ZED_BUILD_DIR     where to clone/build Zed   (default ~/.cache/changewalk/zed-build)
-#   ZED_UPSTREAM_URL  upstream Zed remote        (default https://github.com/zed-industries/zed.git)
-#   ZED_FORK_REPO     optional local Zed clone used only to speed the first
-#                     clone (default ~/Repos/changewalk/zed; ignored if absent)
+#   ZED_BUILD_DIR       where to clone/build Zed  (default ~/.cache/changewalk/zed-build)
+#   ZED_INSTALL_DIR     macOS: where the app goes (default ~/Applications)
+#   ZED_UPSTREAM_URL    upstream Zed remote       (default https://github.com/zed-industries/zed.git)
+#   ZED_REFERENCE_REPO  optional local Zed clone, used only to speed the first
+#                       clone (unset by default; ZED_FORK_REPO is also read)
 #
 # Usage:
 #   script/build-zed.sh              # build (and, on macOS, install)
@@ -45,7 +49,9 @@ PATCH_DIR="$REPO_DIR/editors/zed-patches"
 
 UPSTREAM_URL="${ZED_UPSTREAM_URL:-https://github.com/zed-industries/zed.git}"
 BUILD_DIR="${ZED_BUILD_DIR:-$HOME/.cache/changewalk/zed-build}"
-FORK_REPO="${ZED_FORK_REPO:-$HOME/Repos/changewalk/zed}"
+REFERENCE_REPO="${ZED_REFERENCE_REPO:-${ZED_FORK_REPO:-}}"
+# bundle-mac -i reads this (patch 0004); ~/Applications needs no admin rights.
+export ZED_INSTALL_DIR="${ZED_INSTALL_DIR:-$HOME/Applications}"
 
 die() { echo "ERROR: $1" >&2; exit 1; }
 
@@ -89,13 +95,12 @@ if [ ! -d "$BUILD_DIR/.git" ]; then
     echo "==> Cloning upstream Zed into $BUILD_DIR ..."
     mkdir -p "$(dirname "$BUILD_DIR")"
     REF_ARGS=()
-    # Use the existing local fork only to avoid re-downloading ~400MB on the
-    # first clone; --dissociate copies the objects so the build dir does not
-    # depend on the fork afterwards.
-    if [ -d "$FORK_REPO/.git" ]; then
-        REF_ARGS=(--reference-if-able "$FORK_REPO" --dissociate)
+    # A local Zed clone, if given, only avoids re-downloading ~400MB;
+    # --dissociate copies the objects so the build dir does not depend on it.
+    if [ -n "$REFERENCE_REPO" ] && [ -d "$REFERENCE_REPO/.git" ]; then
+        REF_ARGS=(--reference-if-able "$REFERENCE_REPO" --dissociate)
     fi
-    git clone "${REF_ARGS[@]}" "$UPSTREAM_URL" "$BUILD_DIR"
+    git clone "${REF_ARGS[@]+"${REF_ARGS[@]}"}" "$UPSTREAM_URL" "$BUILD_DIR"
 fi
 
 cd "$BUILD_DIR"
@@ -133,3 +138,6 @@ echo "==> Building: $BUNDLER ${BUNDLE_ARGS[*]+${BUNDLE_ARGS[*]}}"
 "./$BUNDLER" "${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}"
 
 echo "==> Done."
+if [ "$(uname -s)" = Darwin ]; then
+    echo "    The app is in $ZED_INSTALL_DIR; changewalk opens it with zed-changewalk:// links."
+fi

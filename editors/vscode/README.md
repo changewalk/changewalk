@@ -57,5 +57,5 @@ npm run typecheck
 ```
 
 Press F5 in VS Code to launch an Extension Development Host. Package a
-`.vsix` with `npm run package` (needs `@vscode/vsce`); publish to Open VSX
-for Cursor with `npm run publish:ovsx` (needs `ovsx`).
+`.vsix` with `npm run package`. Releases publish to the VS Code Marketplace
+and Open VSX (for Cursor) from CI when a version tag is pushed.

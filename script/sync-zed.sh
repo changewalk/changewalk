@@ -2,10 +2,9 @@
 #
 # sync-zed.sh
 #
-# Move the review-flow patch series onto a newer upstream Zed, replacing the
-# weekly "rebase the fork" step. It re-applies editors/zed-patches/*.patch onto a new
-# upstream ref and, when they apply, re-exports the patches and repins
-# editors/zed-patches/UPSTREAM.
+# Move the review-flow patch series onto a newer upstream Zed. It re-applies
+# editors/zed-patches/*.patch onto a new upstream ref and, when they apply,
+# re-exports the patches and repins editors/zed-patches/UPSTREAM.
 #
 #   script/sync-zed.sh <new-ref>
 #       Apply the patches onto <new-ref> (a tag, branch, or SHA) in the build
@@ -26,6 +25,9 @@
 #
 # After a successful sync, run script/build-zed.sh to build and install, and
 # commit the updated editors/zed-patches/.
+#
+# Environment overrides: ZED_BUILD_DIR, ZED_UPSTREAM_URL and ZED_REFERENCE_REPO,
+# as in script/build-zed.sh.
 
 set -euo pipefail
 
@@ -35,7 +37,7 @@ PATCH_DIR="$REPO_DIR/editors/zed-patches"
 
 UPSTREAM_URL="${ZED_UPSTREAM_URL:-https://github.com/zed-industries/zed.git}"
 BUILD_DIR="${ZED_BUILD_DIR:-$HOME/.cache/changewalk/zed-build}"
-FORK_REPO="${ZED_FORK_REPO:-$HOME/Repos/changewalk/zed}"
+REFERENCE_REPO="${ZED_REFERENCE_REPO:-${ZED_FORK_REPO:-}}"
 
 die() { echo "ERROR: $1" >&2; exit 1; }
 
@@ -64,8 +66,10 @@ if [ ! -d "$BUILD_DIR/.git" ]; then
     echo "==> Cloning upstream Zed into $BUILD_DIR ..."
     mkdir -p "$(dirname "$BUILD_DIR")"
     REF_ARGS=()
-    [ -d "$FORK_REPO/.git" ] && REF_ARGS=(--reference-if-able "$FORK_REPO" --dissociate)
-    git clone "${REF_ARGS[@]}" "$UPSTREAM_URL" "$BUILD_DIR"
+    if [ -n "$REFERENCE_REPO" ] && [ -d "$REFERENCE_REPO/.git" ]; then
+        REF_ARGS=(--reference-if-able "$REFERENCE_REPO" --dissociate)
+    fi
+    git clone "${REF_ARGS[@]+"${REF_ARGS[@]}"}" "$UPSTREAM_URL" "$BUILD_DIR"
 fi
 git -C "$BUILD_DIR" remote set-url origin "$UPSTREAM_URL"
 

@@ -2,9 +2,21 @@
   "name": "changewalk",
   "displayName": "changewalk",
   "description": "Walk a GitLab or GitHub review in VS Code or Cursor.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "changewalk",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "homepage": "https://github.com/changewalk/changewalk#readme",
+  "bugs": {
+    "url": "https://github.com/changewalk/changewalk/issues"
+  },
+  "keywords": [
+    "code review",
+    "merge request",
+    "pull request",
+    "gitlab",
+    "github"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/changewalk/changewalk.git",
@@ -121,8 +133,8 @@
     "test": "node --test out-test/test/*.test.js",
     "test:integration": "node esbuild.js && tsc -p tsconfig.test.json && node out-test/test/runTest.js",
     "vscode:prepublish": "node esbuild.js --production",
-    "package": "vsce package --no-dependencies",
-    "publish:ovsx": "ovsx publish --no-dependencies"
+    "prepackage": "node -e \"require('fs').copyFileSync('../../LICENSE', 'LICENSE')\"",
+    "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

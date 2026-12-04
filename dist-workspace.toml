@@ -1,0 +1,29 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist' (cargo-dist): `dist generate` rewrites release.yml from this.
+# dist 0.34 writes custom jobs as `uses: $/.github/...`, which GitHub rejects, so
+# after `dist generate` run:  sed -i.bak 's#uses: \$/#uses: ./#' .github/workflows/release.yml
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell", "homebrew"]
+# changewalk drives macOS apps, so it ships for macOS only.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Where to host releases
+hosting = "github"
+# Whether to install an updater program
+install-updater = false
+# The tap the formula is pushed to (needs the HOMEBREW_TAP_TOKEN secret).
+tap = "changewalk/homebrew-tap"
+# Package the VS Code extension beside the binaries, so the .vsix is on the release.
+global-artifacts-jobs = ["./release-vsix"]
+# Push the formula, and publish the extension to both marketplaces.
+publish-jobs = ["homebrew", "./publish-vsix"]
+# release.yml carries the `uses: ./` fix above, so dist must not reject the edit.
+allow-dirty = ["ci"]

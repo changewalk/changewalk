@@ -22,10 +22,10 @@
 #   check-zed-patches.sh --latest-release  # apply onto the newest upstream stable release (moving)
 #   check-zed-patches.sh <ref>             # apply onto a specific ref (tag/branch)
 #
-# CI runs the --latest-release form: it asserts the patch series keeps applying
-# onto whatever the current Zed release is, so the patches can never silently
-# fall behind upstream. (The build, script/build-zed.sh, still uses the pinned
-# ref so the shipped app stays reproducible.)
+# CI runs the pinned form on every push and pull request (.github/workflows/
+# ci.yml), so a red check there is always caused by the change itself. A weekly
+# workflow (.github/workflows/zed-latest.yml) runs the --latest-release form, to
+# show when a new Zed release needs a refresh with script/sync-zed.sh.
 #
 # Environment overrides:
 #   ZED_BUILD_DIR     where to clone Zed   (default ~/.cache/changewalk/zed-check)

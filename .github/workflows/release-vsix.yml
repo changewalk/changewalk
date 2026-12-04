@@ -1,0 +1,52 @@
+# Called by release.yml (cargo-dist's global-artifacts-jobs): packages the
+# VS Code extension so the .vsix is attached to the GitHub release.
+name: Release — package the VS Code extension
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  vsix:
+    name: Package the .vsix
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # One tag releases the CLI and the extension, so their versions must agree.
+      - name: Check the extension's version matches the tag
+        env:
+          TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::editors/vscode/package.json is $version, but the tag is $TAG."
+            exit 1
+          fi
+
+      - name: Package the extension
+        run: npm run package
+
+      # The artifacts-* name is what release.yml attaches to the release.
+      - name: Upload the .vsix
+        uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-vsix
+          path: editors/vscode/*.vsix

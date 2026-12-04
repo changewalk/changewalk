@@ -3,6 +3,9 @@ name = "changewalk"
 version = "0.2.0"
 edition = "2024"
 description = "Walk a GitLab merge request or GitHub pull request in your editor: pick it, read it in order, with notes"
+license = "MIT"
+repository = "https://github.com/changewalk/changewalk"
+homepage = "https://github.com/changewalk/changewalk"
 
 [[bin]]
 name = "changewalk"
