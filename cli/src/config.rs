@@ -7,6 +7,10 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The VS Code and Cursor extension's `publisher.name`, which their review
+/// URLs route to and `--list-extensions` prints.
+pub const EXTENSION_ID: &str = "changewalk.changewalk";
+
 /// The editors a review can be opened in. Zed shows one through its fork;
 /// VS Code and Cursor share one extension (`editors/vscode`), launched by
 /// the same review URL under each editor's own scheme.
@@ -118,8 +122,8 @@ pub struct Config {
     pub forge: Forge,
     #[serde(default)]
     pub ide: Ide,
-    /// The app bundle to open, chosen during onboarding; `--zed-app` and
-    /// `ZED_APP` still win over it.
+    /// The app bundle to open, chosen during onboarding; `--app` and
+    /// `CHANGEWALK_APP` still win over it.
     #[serde(default)]
     pub app: Option<PathBuf>,
 }
@@ -230,6 +234,14 @@ mod tests {
         assert_eq!(read.forge, Forge::Github);
         assert_eq!(read.app, config.app);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The extension the doctor looks for is the one review URLs open.
+    #[test]
+    fn review_urls_route_to_the_extension_by_its_id() {
+        for ide in [Ide::VsCode, Ide::Cursor] {
+            assert_eq!(ide.review_path(), format!("{EXTENSION_ID}/review"));
+        }
     }
 
     /// Reset removes the file and the directory it was alone in, and says

@@ -1,8 +1,10 @@
 //! The two questions asked on a first run: which host the reviews are on,
 //! and which editor to read them in. Both are answered once and kept in
-//! [`Config`]; `changewalk --onboard` asks again.
+//! [`Config`]; `changewalk --onboard` asks again. The doctor's checks run
+//! after them, and what is quick and safe to put right is offered.
 
 use crate::config::{Config, Ide};
+use crate::doctor::{self, Offer};
 use crate::forge::Forge;
 use anyhow::{Result, bail};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -13,7 +15,12 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
-use std::{process::Command, time::Duration};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 const CHOSEN: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
@@ -22,8 +29,9 @@ const READY: Color = Color::Green;
 const MISSING: Color = Color::Yellow;
 
 /// The saved configuration, asking for one first if this is a first run.
-/// `force` asks again even when there is one saved.
-pub fn configure(force: bool) -> Result<Config> {
+/// `force` asks again even when there is one saved. `repos` and `app` are
+/// what the run was given, so the checks look at what will be used.
+pub fn configure(force: bool, repos: &[PathBuf], app: Option<&Path>) -> Result<Config> {
     if !force && let Some(config) = Config::load() {
         return Ok(config);
     }
@@ -61,7 +69,82 @@ pub fn configure(force: bool) -> Result<Config> {
         config.app().display()
     );
     println!("Saved to {}.", path.display());
+    check_and_offer(&config, repos, app)?;
     Ok(config)
+}
+
+/// Runs the doctor's checks on the new configuration, then offers to put
+/// right what can be: the extension at once, the Zed build only on a clear
+/// yes since it takes ten minutes or more.
+fn check_and_offer(config: &Config, repos: &[PathBuf], app: Option<&Path>) -> Result<()> {
+    println!("\nChecking the setup…");
+    let setup = doctor::Setup {
+        config: config.clone(),
+        saved: true,
+        app: app.map_or_else(|| config.app(), Path::to_path_buf),
+        repos: crate::requested_repos(repos.to_vec())?,
+    };
+    let report = doctor::run(&setup);
+    print!("{}", report.render());
+    for offer in &report.offers {
+        match offer {
+            Offer::InstallExtension { ide, cli, source } => {
+                if !yes(
+                    &format!(
+                        "Install the changewalk extension into {}? [Y/n] ",
+                        ide.name()
+                    ),
+                    true,
+                )? {
+                    continue;
+                }
+                let installed = Command::new(cli)
+                    .args(["--install-extension", source])
+                    .status()
+                    .is_ok_and(|status| status.success());
+                println!(
+                    "{}",
+                    if installed {
+                        "installed the extension"
+                    } else {
+                        "the install failed; run the fix above by hand"
+                    }
+                );
+            }
+            Offer::BuildZed { script } => {
+                if !yes(
+                    "Build and install the patched Zed now? It takes 10 minutes or more. [y/N] ",
+                    false,
+                )? {
+                    println!("build it later with {}", script.display());
+                    continue;
+                }
+                let built = Command::new(script)
+                    .status()
+                    .is_ok_and(|status| status.success());
+                if !built {
+                    println!("the build failed; see its output above");
+                }
+            }
+        }
+    }
+    if report.failed() {
+        println!("Run `changewalk doctor` to check again once the fixes above are done.");
+    }
+    Ok(())
+}
+
+/// Asks `prompt`; Enter takes `default`.
+fn yes(prompt: &str, default: bool) -> Result<bool> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(match answer.trim().to_ascii_lowercase().as_str() {
+        "" => default,
+        "y" | "yes" => true,
+        _ => false,
+    })
 }
 
 /// None when the user backed out.

@@ -3,6 +3,7 @@
 //! the files, and in Zed a suggested review order and guiding notes.
 
 mod config;
+mod doctor;
 mod engine;
 mod forge;
 mod github;
@@ -37,12 +38,12 @@ use std::{
 /// days back a branch counts as worked on (14), and 0 lists none.
 ///
 /// The first run asks which host you review on and which editor to read
-/// reviews in; `--onboard` asks again.
+/// reviews in; `--onboard` asks again. `changewalk doctor` checks the setup.
 ///
-/// The subcommands are the engine the editors call; each answers in JSON
-/// (see docs/design/engine.md).
+/// The other subcommands are the engine the editors call; each answers in
+/// JSON (see docs/design/engine.md).
 #[derive(Parser)]
-#[command(version, args_conflicts_with_subcommands = true)]
+#[command(version, subcommand_precedence_over_arg = true)]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
@@ -70,8 +71,8 @@ struct Args {
     yes: bool,
 
     /// The editor app bundle to open. Defaults to the one onboarding found.
-    #[arg(long = "zed-app", visible_alias = "app", env = "ZED_APP")]
-    zed_app: Option<PathBuf>,
+    #[arg(long, alias = "zed-app", env = "CHANGEWALK_APP", global = true)]
+    app: Option<PathBuf>,
 
     /// Open this change in your editor straight away, without the list.
     #[arg(long, value_name = "NUMBER")]
@@ -90,6 +91,13 @@ struct Args {
 enum Command {
     #[command(flatten)]
     Engine(engine::Command),
+    /// Check git, the repositories, the host login, the editor and its
+    /// changewalk integration, and the model, and say how to fix what is
+    /// missing. Exits non-zero when a required check fails.
+    Doctor {
+        /// Repositories to check. Defaults as for the list.
+        repos: Vec<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -97,12 +105,15 @@ fn main() -> Result<()> {
     if let Some(Command::Engine(command)) = args.command {
         std::process::exit(engine::main(command));
     }
+    if let Some(Command::Doctor { repos }) = args.command {
+        return doctor::main(repos, args.app);
+    }
     // These run before onboarding, so clearing the config does not at once
     // ask to fill it in again.
     if args.reset_config || args.reset_cache {
         return reset(args.reset_config, args.reset_cache, args.yes);
     }
-    let config = onboarding::configure(args.onboard)?;
+    let config = onboarding::configure(args.onboard, &args.repos, args.app.as_deref())?;
     if args.onboard {
         return Ok(());
     }
@@ -111,7 +122,7 @@ fn main() -> Result<()> {
     } else {
         Role::Reviewer
     };
-    let (projects, skipped) = usable_projects(repositories(args.repos)?, config.forge);
+    let (projects, skipped) = usable_projects(requested_repos(args.repos)?, config.forge);
     if projects.is_empty() {
         anyhow::bail!("no usable repository:\n  {}", skipped.join("\n  "));
     }
@@ -139,7 +150,7 @@ fn main() -> Result<()> {
         .map(|project| project.path.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let app = args.zed_app.unwrap_or_else(|| config.app());
+    let app = args.app.unwrap_or_else(|| config.app());
     if let Some(iid) = args.warm {
         let (project, merge_request) = projects
             .iter()
@@ -258,15 +269,13 @@ fn confirm(prompt: &str) -> Result<bool> {
     Ok(answer == "y" || answer == "yes")
 }
 
-/// The repositories asked for, as given: whether each is usable is
+/// The repositories asked for: the arguments, else `$CHANGEWALK_REPOS`,
+/// else the current directory, as given. Whether each is usable is
 /// [`usable_projects`]' question.
-fn repositories(args: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+pub fn requested_repos(args: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(if !args.is_empty() {
         args
-    } else if let Some(configured) = std::env::var_os("CHANGEWALK_REPOS")
-        .or_else(|| std::env::var_os("DIFFWALK_REPOS"))
-        .or_else(|| std::env::var_os("ZED_REVIEW_REPOS"))
-    {
+    } else if let Some(configured) = std::env::var_os("CHANGEWALK_REPOS") {
         configured
             .to_string_lossy()
             .split(':')
