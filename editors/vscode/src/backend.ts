@@ -4,6 +4,9 @@
 // the GitLab and GitHub clients, and comment placement.
 
 import { Approvals, Draft, Engine, PostFailure, RelatedIssue, RemoteThread, ReviewerState, Upload } from "./engine";
+import { constants, accessSync } from "fs";
+import { homedir } from "os";
+import * as path from "path";
 import { Handoff } from "./handoff";
 
 export interface ReviewBackend {
@@ -29,12 +32,30 @@ export interface ReviewBackend {
   fetchUpload(upload: Upload, file: string): Promise<void>;
 }
 
+function installedCli(): string | undefined {
+  const dirs = [
+    ...(process.env.PATH ?? "").split(path.delimiter),
+    path.join(homedir(), ".local/bin"), path.join(homedir(), ".cargo/bin"),
+    "/opt/homebrew/bin", "/usr/local/bin",
+  ];
+  for (const dir of dirs.filter(path.isAbsolute)) {
+    const cli = path.join(dir, "changewalk");
+    try {
+      accessSync(cli, constants.X_OK);
+      return cli;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
 /** A change on GitLab or GitHub, through the CLI. */
 class CliBackend implements ReviewBackend {
   private readonly engine: Engine;
 
-  constructor(repo: string, handoff: Handoff, handoffFile: string) {
-    this.engine = new Engine(handoff.cli, handoffFile, repo);
+  constructor(repo: string, handoffFile: string) {
+    this.engine = new Engine(installedCli(), handoffFile, repo);
   }
 
   fetchThreads(): Promise<{ onLines: RemoteThread[]; onChange: RemoteThread[] }> {
@@ -161,5 +182,5 @@ class LocalBackend implements ReviewBackend {
 /** The backend for the change. A local branch is on no host, whichever
  *  forge its clone points at, so it asks nothing. */
 export function makeBackend(repo: string, handoff: Handoff, handoffFile: string): ReviewBackend {
-  return handoff.local ? new LocalBackend() : new CliBackend(repo, handoff, handoffFile);
+  return handoff.local ? new LocalBackend() : new CliBackend(repo, handoffFile);
 }

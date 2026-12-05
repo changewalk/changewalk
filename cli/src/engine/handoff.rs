@@ -3,7 +3,7 @@
 //! and read back by every engine subcommand.
 
 use super::{Code, Failure};
-use crate::forge::MergeRequest;
+use crate::forge::{Forge, MergeRequest, Project};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -67,18 +67,25 @@ impl Handoff {
         Ok(Self { merge_request })
     }
 
-    /// The scheme and host the change's page is on, such as
-    /// `https://gitlab.example`, and the path after it.
-    pub fn web_parts(&self) -> Option<(String, Vec<String>)> {
-        let url = &self.merge_request.web_url;
-        let (scheme, rest) = url.split_once("://")?;
-        let mut parts = rest.split('/');
-        let host = parts.next().filter(|host| !host.is_empty())?;
-        let path = parts
-            .filter(|part| !part.is_empty())
-            .map(str::to_string)
-            .collect();
-        Some((format!("{scheme}://{host}"), path))
+    pub fn project(&self) -> Result<Project> {
+        let change = &self.merge_request;
+        let project = Project::discover(&change.repo, change.forge)?;
+        let route = match project.forge {
+            Forge::Github => "pull",
+            Forge::Gitlab => "-/merge_requests",
+        };
+        let expected = format!(
+            "https://{}/{}/{route}/{}",
+            project.host, project.path, change.iid
+        );
+        if project.forge != change.forge || !change.web_url.eq_ignore_ascii_case(&expected) {
+            return Err(Failure::new(
+                Code::Handoff,
+                "the review URL does not match the clone's origin and change number",
+            )
+            .into());
+        }
+        Ok(project)
     }
 }
 
@@ -130,15 +137,6 @@ mod tests {
         let read = Handoff::parse(&value.to_string(), Some(Path::new("/clone"))).unwrap();
         assert_eq!(read.merge_request.iid, 42);
         assert_eq!(read.merge_request.repo, PathBuf::from("/clone"));
-        assert_eq!(
-            read.web_parts(),
-            Some((
-                "https://gitlab.example".to_string(),
-                ["group", "sub", "project", "-", "merge_requests", "42"]
-                    .map(String::from)
-                    .to_vec()
-            ))
-        );
     }
 
     #[test]
@@ -155,5 +153,46 @@ mod tests {
 
         let junk = Handoff::parse("not json", None).err().unwrap();
         assert_eq!(code_of(&junk), Code::Handoff);
+    }
+
+    /// The engine talks to the clone's origin, and only for that change.
+    #[test]
+    fn a_web_url_off_the_clones_origin_is_refused() {
+        let repo = std::env::temp_dir().join(format!("changewalk-handoff-{}", std::process::id()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "git@gitlab.example:group/project.git",
+        ]);
+        let handoff = |web_url: &str, iid| Handoff {
+            merge_request: MergeRequest {
+                iid,
+                forge: Forge::Gitlab,
+                repo: repo.clone(),
+                web_url: web_url.into(),
+                ..MergeRequest::default()
+            },
+        };
+        let page = "https://gitlab.example/group/project/-/merge_requests/7";
+        assert_eq!(handoff(page, 7).project().unwrap().host, "gitlab.example");
+        for (web_url, iid) in [
+            ("https://evil.example/group/project/-/merge_requests/7", 7),
+            ("https://gitlab.example/other/project/-/merge_requests/7", 7),
+            (page, 8),
+        ] {
+            let error = handoff(web_url, iid).project().unwrap_err();
+            assert_eq!(code_of(&error), Code::Handoff, "{web_url}");
+        }
+        std::fs::remove_dir_all(&repo).ok();
     }
 }

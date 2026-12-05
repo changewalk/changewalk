@@ -1314,6 +1314,7 @@ mod tests {
             draft: depth == 1,
             mine: depth == 1,
             local: false,
+            review_base_sha: None,
             counted_sha: None,
             details_current: false,
         };
@@ -1421,6 +1422,7 @@ mod tests {
                 draft: false,
                 mine: false,
                 local: false,
+                review_base_sha: None,
                 counted_sha: None,
                 details_current: false,
             }],

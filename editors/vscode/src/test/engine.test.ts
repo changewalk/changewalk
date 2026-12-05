@@ -94,7 +94,7 @@ test("the CLI's error JSON becomes an EngineError with its code and hint", async
 test("a crash, a missing binary, and no binary at all each say so", async () => {
   await assert.rejects(runCli(cli, ["nonsense"]), (error: EngineError) => error.code === "internal" && /panicked/.test(error.message));
   await assert.rejects(runCli(join(dir, "missing"), ["threads"]), (error: EngineError) => error.code === "cli_missing");
-  await assert.rejects(runCli(undefined, ["threads"]), (error: EngineError) => error.code === "handoff");
+  await assert.rejects(runCli(undefined, ["threads"]), (error: EngineError) => error.code === "cli_missing");
 });
 
 test("an upload's key is read off a relative or an absolute link", () => {

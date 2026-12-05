@@ -37,7 +37,7 @@ fn username(host: &str, token: &str) -> Result<String> {
         }
         let user: User = forge::agent()
             .get(&format!("https://{host}/api/v4/user"))
-            .set("PRIVATE-TOKEN", token)
+            .set("Authorization", &format!("Bearer {token}"))
             .call()
             .map_err(|error| {
                 anyhow!(
@@ -55,7 +55,7 @@ pub fn fetch_merge_request(project: &Project, iid: u64) -> Result<MergeRequest> 
     let token = token(&project.host)?;
     forge::agent()
         .get(&project.api(&format!("merge_requests/{iid}")))
-        .set("PRIVATE-TOKEN", &token)
+        .set("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(|error| {
             anyhow!(
@@ -84,7 +84,7 @@ pub fn fetch_lists(project: &Project, role: Role) -> Result<Vec<MergeRequest>> {
             .query("scope", "all")
             .query("per_page", "100")
             .query(filter, &username)
-            .set("PRIVATE-TOKEN", &token)
+            .set("Authorization", &format!("Bearer {token}"))
             .call()
             .map_err(|error| {
                 anyhow!(

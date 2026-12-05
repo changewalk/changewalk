@@ -1,0 +1,163 @@
+From: changewalk contributors <contributors@changewalk.invalid>
+Subject: [PATCH] git_ui: Use the installed CLI for local and hosted reviews
+
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+index 88fe120c71..66f3df6c70 100644
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -781,6 +781,10 @@ impl DiffMultibuffer {
+             this.update(cx, |this, cx| {
+                 this.engine = Some(handoff.engine);
+                 this.handed_review = handoff.review;
++                if merge_request.local {
++                    cx.notify();
++                    return;
++                }
+                 let languages = this
+                     .workspace
+                     .upgrade()
+diff --git a/crates/git_ui/src/review_host.rs b/crates/git_ui/src/review_host.rs
+index 4c2282c381..7a4958aeed 100644
+--- a/crates/git_ui/src/review_host.rs
++++ b/crates/git_ui/src/review_host.rs
+@@ -1,9 +1,5 @@
+ //! The review's calls to its host and to the model, through the changewalk
+-//! CLI. The CLI that opened the review writes a hand-off file naming
+-//! itself; every call runs that binary as
+-//! `<cli> <subcommand> --handoff <file> --repo <dir> --json`, which holds
+-//! the login, the GitLab and GitHub clients, comment placement, model
+-//! access, and the prompts. Zed only draws what it answers.
++//! CLI. Zed finds the installed binary independently of the review file.
+ 
+ use anyhow::{Context as _, Result, anyhow, bail};
+ use futures::{
+@@ -44,6 +40,8 @@ pub struct DiffRefs {
+ /// request, or a GitHub pull request in the same shape.
+ #[derive(Clone, Debug, Deserialize, PartialEq)]
+ pub struct MergeRequest {
++    #[serde(default)]
++    pub local: bool,
+     pub iid: u64,
+     pub web_url: String,
+     #[serde(default)]
+@@ -240,11 +238,6 @@ fn parse_handoff(text: &str, file: &Path, work_dir: PathBuf) -> Result<Handoff>
+                 .join(", ")
+         ),
+     }
+-    let cli = value
+-        .get("cli")
+-        .and_then(Value::as_str)
+-        .map(PathBuf::from)
+-        .context("the hand-off names no changewalk binary; open the review again from the CLI")?;
+     let review = value
+         .get("review")
+         .filter(|review| !review.is_null())
+@@ -254,7 +247,6 @@ fn parse_handoff(text: &str, file: &Path, work_dir: PathBuf) -> Result<Handoff>
+     Ok(Handoff {
+         merge_request,
+         engine: Engine {
+-            cli,
+             handoff: file.to_path_buf(),
+             work_dir,
+         },
+@@ -265,7 +257,6 @@ fn parse_handoff(text: &str, file: &Path, work_dir: PathBuf) -> Result<Handoff>
+ /// The changewalk CLI, bound to one review's hand-off and clone.
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct Engine {
+-    cli: PathBuf,
+     handoff: PathBuf,
+     work_dir: PathBuf,
+ }
+@@ -289,8 +280,21 @@ impl AskKind {
+ }
+ 
+ impl Engine {
+-    fn command(&self, args: &[&str]) -> util::command::Command {
+-        let mut command = new_command(&self.cli);
++    fn command(&self, args: &[&str]) -> Result<util::command::Command> {
++        let path = std::env::var_os("PATH").unwrap_or_default();
++        let home = paths::home_dir();
++        let cli = std::env::split_paths(&path)
++            .chain([
++                home.join(".local/bin"),
++                home.join(".cargo/bin"),
++                PathBuf::from("/opt/homebrew/bin"),
++                PathBuf::from("/usr/local/bin"),
++            ])
++            .filter(|dir| dir.is_absolute())
++            .map(|dir| dir.join("changewalk"))
++            .find(|file| file.is_file())
++            .context("could not find changewalk on PATH or in the usual install directories")?;
++        let mut command = new_command(cli);
+         command
+             .args(args)
+             .arg("--handoff")
+@@ -302,16 +306,16 @@ impl Engine {
+             .stdin(Stdio::piped())
+             .stdout(Stdio::piped())
+             .kill_on_drop(true);
+-        command
++        Ok(command)
+     }
+ 
+     /// Runs one subcommand with `input` as JSON on stdin and returns its reply.
+     async fn run(&self, args: &[&str], input: Value) -> Result<Value> {
+         let mut child = self
+-            .command(args)
++            .command(args)?
+             .stderr(Stdio::piped())
+             .spawn()
+-            .with_context(|| format!("could not run {}", self.cli.display()))?;
++            .context("could not run changewalk")?;
+         if let Some(mut stdin) = child.stdin.take() {
+             stdin.write_all(input.to_string().as_bytes()).await?;
+             stdin.close().await?;
+@@ -347,10 +351,10 @@ impl Engine {
+         let mut args = args.to_vec();
+         args.push("--stream");
+         let mut child = self
+-            .command(&args)
++            .command(&args)?
+             .stderr(Stdio::null())
+             .spawn()
+-            .with_context(|| format!("could not run {}", self.cli.display()))?;
++            .context("could not run changewalk")?;
+         if let Some(mut stdin) = child.stdin.take() {
+             stdin.write_all(input.to_string().as_bytes()).await?;
+             stdin.close().await?;
+@@ -694,7 +698,7 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn a_hand_off_names_its_cli_and_carries_its_review() {
++    fn a_hand_off_carries_its_review() {
+         let text = json!({"schema": 1, "cli": "/usr/local/bin/changewalk", "iid": 7,
+             "web_url": "https://gitlab.example/group/project/-/merge_requests/7", "title": "A change",
+             "review": {"order": [{"path": "a.rs", "reason": "first", "notes": []}]}})
+@@ -702,10 +706,6 @@ mod tests {
+         let handoff =
+             parse_handoff(&text, Path::new("/tmp/changewalk/7.json"), "/clone".into()).unwrap();
+         assert_eq!(handoff.merge_request.iid, 7);
+-        assert_eq!(
+-            handoff.engine.cli,
+-            PathBuf::from("/usr/local/bin/changewalk")
+-        );
+         assert_eq!(handoff.review.unwrap()["order"][0]["path"], json!("a.rs"));
+ 
+         let none =
+@@ -732,12 +732,12 @@ mod tests {
+             error.contains("schema 2") && error.contains("Rebuild"),
+             "{error}"
+         );
+-        let no_cli = parse_handoff(
+-            r#"{"schema": 1, "iid": 1, "web_url": ""}"#,
++        let local = parse_handoff(
++            r#"{"schema": 1, "iid": 0, "web_url": "", "local": true}"#,
+             Path::new("/h"),
+             "/c".into(),
+         );
+-        assert!(format!("{:#}", no_cli.err().unwrap()).contains("names no changewalk binary"));
++        assert!(local.unwrap().merge_request.local);
+     }
+ 
+     #[test]

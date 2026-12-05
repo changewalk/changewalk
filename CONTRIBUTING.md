@@ -17,7 +17,7 @@ See [docs/how-it-works.md](docs/how-it-works.md) for how the parts connect.
 
 ## Build and test
 
-You need macOS, a stable Rust toolchain (edition 2024), and Node 20 for the
+You need macOS, a stable Rust toolchain (edition 2024), and Node 22 for the
 extension.
 
 ### CLI

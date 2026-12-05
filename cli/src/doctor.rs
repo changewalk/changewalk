@@ -669,24 +669,14 @@ fn repo_facts(repo: &Path, fallback: Forge) -> RepoFacts {
 /// The token the rest of changewalk would use: the environment first, then
 /// what the host's command holds.
 fn find_token(forge: Forge, host: &str) -> (TokenSource, Option<String>) {
-    let (vars, args): (&[&'static str], Vec<&str>) = match forge {
-        Forge::Gitlab => (
-            &["GITLAB_TOKEN"],
-            vec!["config", "get", "token", "--host", host],
-        ),
-        Forge::Github => (
-            &["GITHUB_TOKEN", "GH_TOKEN"],
-            vec!["auth", "token", "--hostname", host],
-        ),
-    };
-    for var in vars {
-        if let Ok(token) = std::env::var(var)
-            && !token.trim().is_empty()
-        {
-            return (TokenSource::Env(var), Some(token.trim().to_string()));
-        }
+    if let Some((var, token)) = forge.env_token(host) {
+        return (TokenSource::Env(var), Some(token));
     }
-    match Command::new(forge.cli()).args(&args).output() {
+    let args = match forge {
+        Forge::Gitlab => vec!["config", "get", "token", "--host", host],
+        Forge::Github => vec!["auth", "token", "--hostname", host],
+    };
+    match forge.login_command().args(args).output() {
         Err(_) => (
             TokenSource::Missing {
                 cli_installed: false,
@@ -714,7 +704,7 @@ fn ask_who(forge: Forge, host: &str, token: &str) -> UserReply {
     let request = match forge {
         Forge::Gitlab => forge::agent()
             .get(&format!("https://{host}/api/v4/user"))
-            .set("PRIVATE-TOKEN", token),
+            .set("Authorization", &format!("Bearer {token}")),
         Forge::Github => {
             let root = if host.eq_ignore_ascii_case("github.com") {
                 "https://api.github.com".to_string()

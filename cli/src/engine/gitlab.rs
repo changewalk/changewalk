@@ -8,7 +8,7 @@ use super::{
     Code, Failure, Host, Issue, Note, ReviewerState, Standing, Thread, Threads, Upload,
     http_failure,
 };
-use crate::forge::{self, DiffRefs, Project};
+use crate::forge::{self, DiffRefs};
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,36 +28,17 @@ pub struct GitLab {
 }
 
 impl GitLab {
-    /// The merge request the hand-off names, on the project its page is
-    /// on; the clone's origin when the page does not say.
     pub fn new(handoff: &Handoff) -> Result<Self> {
         let merge_request = &handoff.merge_request;
-        let (origin, project) = match handoff.web_parts() {
-            Some((origin, parts)) if parts.iter().any(|part| part == "-") => {
-                let project = parts
-                    .iter()
-                    .take_while(|part| *part != "-")
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("/");
-                (origin, project)
-            }
-            _ => {
-                let project = Project::discover(&merge_request.repo, merge_request.forge)?;
-                (format!("https://{}", project.host), project.path)
-            }
-        };
-        let host = origin
-            .split_once("://")
-            .map_or(&*origin, |(_, host)| host)
-            .to_string();
+        let project = handoff.project()?;
+        let host = project.host.clone();
         let token = crate::gitlab::token(&host).map_err(|error| {
             Failure::new(Code::Auth, format!("{error:#}")).hint(login_hint(&host))
         })?;
         Ok(Self {
-            origin,
+            origin: format!("https://{host}"),
             host,
-            project,
+            project: project.path,
             iid: merge_request.iid,
             description: merge_request.description.clone().unwrap_or_default(),
             token,
@@ -91,7 +72,7 @@ impl GitLab {
     ) -> Result<ureq::Response> {
         let request = forge::agent()
             .request(method, url)
-            .set("PRIVATE-TOKEN", &self.token);
+            .set("Authorization", &format!("Bearer {}", self.token));
         let reply = match body {
             Some(body) => request.send_json(body),
             None => request.call(),
@@ -272,12 +253,16 @@ impl Host for GitLab {
         Ok((discussion.id, note))
     }
 
-    fn set_approval(&self, approve: bool) -> Result<()> {
-        let action = if approve { "approve" } else { "unapprove" };
+    fn set_approval(&self, head: Option<&str>) -> Result<()> {
+        let action = if head.is_some() {
+            "approve"
+        } else {
+            "unapprove"
+        };
         self.send(
             "POST",
             &self.mr(action),
-            Some(json!({})),
+            head.map(|sha| json!({ "sha": sha })),
             "giving the verdict",
         )?;
         Ok(())
@@ -285,8 +270,19 @@ impl Host for GitLab {
 
     /// The REST API has no call for this, so GraphQL. GitLab takes no body
     /// with it; a summary goes as its own comment.
-    fn set_changes_requested(&self, requested: bool, _body: &str) -> Result<()> {
-        let mutation = if requested {
+    fn set_changes_requested(&self, head: Option<&str>, _body: &str) -> Result<()> {
+        // The mutation takes no commit, so the head is checked first.
+        if let Some(head) = head {
+            let change: Value = self.json(&self.mr(""), "checking the reviewed commit")?;
+            if change["sha"].as_str() != Some(head) {
+                return Err(Failure::new(
+                    Code::Host,
+                    "the merge request head changed; reopen the review before posting a verdict",
+                )
+                .into());
+            }
+        }
+        let mutation = if head.is_some() {
             "mergeRequestRequestChanges"
         } else {
             "mergeRequestDestroyRequestedChanges"

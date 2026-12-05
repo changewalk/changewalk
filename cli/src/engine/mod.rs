@@ -342,7 +342,7 @@ fn host_command(handoff: &Handoff, command: Command) -> Result<Value> {
             serde_json::to_value(post(handoff, host.as_ref(), &input.drafts)?)?
         }
         Command::Approve { withdraw, .. } => {
-            host.set_approval(!withdraw)?;
+            host.set_approval(verdict_head(handoff, withdraw)?)?;
             ok
         }
         Command::RequestChanges { withdraw, .. } => {
@@ -352,7 +352,7 @@ fn host_command(handoff: &Handoff, command: Command) -> Result<Value> {
                 body: String,
             }
             let input: Input = read_stdin_or_default()?;
-            host.set_changes_requested(!withdraw, input.body.trim())?;
+            host.set_changes_requested(verdict_head(handoff, withdraw)?, input.body.trim())?;
             ok
         }
         Command::Uploads { .. } => json!({ "uploads": host.uploads() }),
@@ -371,6 +371,32 @@ fn host_command(handoff: &Handoff, command: Command) -> Result<Value> {
         }
         Command::Review { .. } | Command::Ask { .. } => unreachable!("answered in run"),
     })
+}
+
+fn verdict_head(handoff: &Handoff, withdraw: bool) -> Result<Option<&str>> {
+    if withdraw {
+        return Ok(None);
+    }
+    let change = &handoff.merge_request;
+    let head = change
+        .diff_refs
+        .as_ref()
+        .map(|refs| refs.head_sha.as_str())
+        .filter(|sha| !sha.is_empty())
+        .ok_or_else(|| {
+            Failure::new(
+                Code::Handoff,
+                "the reviewed commit is missing; reopen the review",
+            )
+        })?;
+    if crate::forge::git(&change.repo, &["rev-parse", "HEAD"])? != head {
+        return Err(Failure::new(
+            Code::Git,
+            "the checkout changed; reopen the review before posting a verdict",
+        )
+        .into());
+    }
+    Ok(Some(head))
 }
 
 /// A local branch has no change on a host: reads are empty, writes fail.
@@ -458,8 +484,8 @@ trait Host {
         refs: &crate::forge::DiffRefs,
         position: Value,
     ) -> Result<(String, Option<u64>)>;
-    fn set_approval(&self, approve: bool) -> Result<()>;
-    fn set_changes_requested(&self, requested: bool, body: &str) -> Result<()>;
+    fn set_approval(&self, head: Option<&str>) -> Result<()>;
+    fn set_changes_requested(&self, head: Option<&str>, body: &str) -> Result<()>;
     fn uploads(&self) -> Vec<Upload>;
     fn upload(&self, key: &str) -> Result<Vec<u8>>;
 }
@@ -659,6 +685,8 @@ pub(crate) fn http_failure(
             match status {
                 401 | 403 => Failure::new(Code::Auth, message).hint(login.to_string()),
                 404 => Failure::new(Code::NotFound, message),
+                409 if what == "giving the verdict" => Failure::new(Code::Host, message)
+                    .hint("The change moved. Reopen the review before approving."),
                 _ => Failure::new(Code::Host, message),
             }
         }

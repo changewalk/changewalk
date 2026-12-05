@@ -96,11 +96,18 @@ after(() => {
 });
 
 test("changedFiles lists the files the branch changed, marking added ones", async () => {
-  const files = await changedFiles(repo, "main");
-  const byPath = new Map(files.map((file) => [file.path, file.added]));
+  const byPath = await changedFiles(repo, "main", false);
   assert.deepEqual([...byPath.keys()].sort(), ["added.txt", "base.txt"]);
-  assert.equal(byPath.get("added.txt"), true);
-  assert.equal(byPath.get("base.txt"), false);
+  assert.equal(byPath.get("added.txt"), "A");
+  assert.equal(byPath.get("base.txt"), "M");
+});
+
+test("a local diff includes deletions and untracked files with whitespace", async () => {
+  git(["rm", "-q", "base.txt"]);
+  writeFileSync(join(repo, "new\tfile"), "work");
+  const files = await changedFiles(repo, "main", true);
+  assert.equal(files.get("base.txt"), "D");
+  assert.equal(files.get("new\tfile"), "A");
 });
 
 test("resolveBase pins the merge base to a sha", async () => {

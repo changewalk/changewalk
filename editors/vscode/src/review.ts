@@ -21,12 +21,7 @@ export interface ReviewLaunch {
   ack?: string;
 }
 
-/** A file the change touched. `added` files have no content at the base, so
- *  the diff shows them against an empty left side rather than erroring. */
-export interface ChangedFile {
-  path: string;
-  added: boolean;
-}
+export type FileChange = "A" | "D" | "M";
 
 /** Reads a `scheme://.../review?repo=&base=&mr=` URL into a launch. Throws
  *  with a clear message when the action is not `review` or `mr` is missing. */
@@ -78,22 +73,20 @@ export function order(files: string[], handoff: Handoff): string[] {
   return [...ordered, ...files.filter((file) => !seen.has(file))];
 }
 
-/** The files changed between `base` and HEAD, in git's order, each marked
- *  added or not. Three dots: from the merge base, so commits the base
- *  already has are left out, as the host's own diff does. Deleted files are
- *  left out (nothing in the working tree to show); renames are split into an
- *  add so each side has a real path. */
-export async function changedFiles(repo: string, base: string): Promise<ChangedFile[]> {
-  const { stdout } = await run(
-    "git",
-    ["diff", "--name-status", "--no-renames", "--diff-filter=d", `${base}...HEAD`],
-    { cwd: repo, maxBuffer: 16 * 1024 * 1024 },
-  );
-  const files: ChangedFile[] = [];
-  for (const line of stdout.split("\n")) {
-    const [status, path] = line.split("\t");
-    if (status && path) {
-      files.push({ path: path.trim(), added: status.trim().startsWith("A") });
+/** File names are NUL-separated so spaces, tabs and newlines survive. */
+export async function changedFiles(repo: string, baseSha: string, includeUntracked: boolean): Promise<Map<string, FileChange>> {
+  const options = { cwd: repo, maxBuffer: 16 * 1024 * 1024 };
+  const { stdout } = await run("git", ["diff", "--name-status", "-z", "--no-renames", baseSha, "--"], options);
+  const fields = stdout.split("\0");
+  const files = new Map<string, FileChange>();
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const status = fields[i];
+    files.set(fields[i + 1], status === "A" || status === "D" ? status : "M");
+  }
+  if (includeUntracked) {
+    const untracked = await run("git", ["ls-files", "--others", "--exclude-standard", "-z"], options);
+    for (const file of untracked.stdout.split("\0").filter(Boolean)) {
+      files.set(file, files.get(file) === "D" ? "M" : "A");
     }
   }
   return files;

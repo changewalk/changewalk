@@ -112,8 +112,8 @@ fn order_target(project: &Project, merge_request: &MergeRequest) -> Option<Order
     let repo = merge_request.repo.clone();
     let source = launch::source_ref(&merge_request);
     let head_sha = git(&repo, &["rev-parse", &source]).ok()?;
-    let base_ref = launch::review_base(&merge_request)
-        .unwrap_or_else(|| format!("origin/{}", project.default_branch));
+    merge_request.stacked = merge_request.target_branch != project.default_branch;
+    let base_ref = launch::resolved_base(&merge_request, &head_sha).ok()?;
     let file = cache_file(&repo, &base_ref, &head_sha)?;
     Some(OrderTarget {
         repo,
@@ -156,6 +156,27 @@ pub fn review_streaming(
     on_event: &mut dyn FnMut(serde_json::Value),
 ) -> Result<Option<serde_json::Value>> {
     let project = Project::discover(&merge_request.repo, merge_request.forge)?;
+    if merge_request.local
+        && !git(
+            &merge_request.repo,
+            &["--no-optional-locks", "status", "--porcelain"],
+        )?
+        .is_empty()
+    {
+        if !make {
+            return Ok(None);
+        }
+        let Some(target) = order_target(&project, merge_request) else {
+            return Ok(None);
+        };
+        let files = changed_files(&target.repo, &target.base_ref, None)?;
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let access = ModelAccess::find().context("no model for the local review")?;
+        let entries = make_order(merge_request, &access, &files, on_event)?;
+        return Ok(Some(serde_json::json!({ "order": entries })));
+    }
     let cached = || -> Option<serde_json::Value> {
         let target = order_target(&project, merge_request)?;
         let text = std::fs::read_to_string(&target.file).ok()?;
@@ -195,10 +216,25 @@ fn warm_one(
         return Ok(false);
     }
 
-    let files = changed_files(&repo, &base_ref, &head_sha)?;
+    let files = changed_files(&repo, &base_ref, Some(&head_sha))?;
     if files.is_empty() {
         return Ok(false);
     }
+    let entries = make_order(merge_request, access, &files, on_event)?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&file, serde_json::to_string(&CachedOrder { entries })?)
+        .with_context(|| format!("writing {}", file.display()))?;
+    Ok(true)
+}
+
+fn make_order(
+    merge_request: &MergeRequest,
+    access: &ModelAccess,
+    files: &[ChangedFile],
+    on_event: &mut dyn FnMut(serde_json::Value),
+) -> Result<Vec<Entry>> {
     let known: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let context = format!(
         "Title: {}\nDescription:\n{}\n",
@@ -215,7 +251,7 @@ fn warm_one(
         &build_prompt(
             include_str!("review_order_prompt.txt"),
             &context,
-            &files,
+            files,
             ORDER_EXCERPT_BYTES_PER_FILE,
             ORDER_EXCERPT_BYTES_TOTAL,
         ),
@@ -244,7 +280,7 @@ fn warm_one(
         &build_prompt(
             include_str!("review_notes_prompt.txt"),
             &context,
-            &files,
+            files,
             MAX_EXCERPT_BYTES_PER_FILE,
             MAX_EXCERPT_BYTES_TOTAL,
         ),
@@ -270,12 +306,7 @@ fn warm_one(
         entry.notes = notes.remove(&entry.path).unwrap_or_default();
     }
 
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&file, serde_json::to_string(&CachedOrder { entries })?)
-        .with_context(|| format!("writing {}", file.display()))?;
-    Ok(true)
+    Ok(entries)
 }
 
 /// One changed file as the prompts describe it.
@@ -290,25 +321,73 @@ struct ChangedFile {
 
 /// The files `base_ref..head_sha` changes, in path order, with their
 /// changed lines as the fork's prompts show them.
-fn changed_files(repo: &Path, base_ref: &str, head_sha: &str) -> Result<Vec<ChangedFile>> {
-    let range = format!("{base_ref}..{head_sha}");
-    let statuses = git(repo, &["diff", "--name-status", "--no-renames", &range])?;
+fn changed_files(repo: &Path, base: &str, head: Option<&str>) -> Result<Vec<ChangedFile>> {
+    let range = head.map_or_else(|| base.to_string(), |sha| format!("{base}..{sha}"));
+    let statuses = git(
+        repo,
+        &["diff", "--name-status", "-z", "--no-renames", &range, "--"],
+    )?;
+    let mut fields = statuses.split_terminator('\0');
+    let mut paths = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        paths.push((status, path.to_owned()));
+    }
+    if head.is_none() {
+        let untracked = std::process::Command::new("git")
+            .args(["ls-files", "--others", "--exclude-standard", "-z"])
+            .current_dir(repo)
+            .output()?;
+        anyhow::ensure!(untracked.status.success(), "listing untracked files failed");
+        for path in String::from_utf8(untracked.stdout)?.split_terminator('\0') {
+            paths.push(("?", path.to_owned()));
+        }
+    }
     let mut files = Vec::new();
-    for line in statuses.lines() {
-        let mut fields = line.split('\t');
-        let (Some(status), Some(path)) = (fields.next(), fields.next()) else {
-            continue;
+    for (status, path) in paths {
+        let patch = if status == "?" {
+            if repo.join(&path).is_dir() {
+                continue;
+            }
+            let output = std::process::Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "diff",
+                    "--no-index",
+                    "--no-ext-diff",
+                    "-U0",
+                    "--",
+                    "/dev/null",
+                    &path,
+                ])
+                .output()?;
+            anyhow::ensure!(
+                matches!(output.status.code(), Some(0 | 1)),
+                "reading {path} failed"
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        } else {
+            git(
+                repo,
+                &[
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-ext-diff",
+                    "-U0",
+                    &range,
+                    "--",
+                    &path,
+                ],
+            )?
         };
-        let status = match status.chars().next() {
-            Some('A') => "added",
-            Some('D') => "deleted",
-            Some('U') => "conflicted",
+        let status = match status {
+            "A" | "?" => "added",
+            "D" => "deleted",
+            "U" => "conflicted",
             _ => "modified",
         };
-        let patch = git(repo, &["diff", "-U0", &range, "--", path])?;
         let (excerpt, added_lines, removed_lines) = excerpt_of(&patch);
         files.push(ChangedFile {
-            path: path.to_string(),
+            path,
             status,
             added_lines,
             removed_lines,

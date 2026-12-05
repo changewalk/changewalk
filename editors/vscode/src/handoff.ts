@@ -56,6 +56,7 @@ export interface Handoff {
   author?: Author | null;
   source_branch: string;
   target_branch: string;
+  review_base_sha?: string;
   web_url: string;
   forge: Forge;
   /** The clone the change belongs to. */

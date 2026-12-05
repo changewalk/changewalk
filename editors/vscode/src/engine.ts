@@ -86,7 +86,7 @@ export class EngineError extends Error {
 export function runCli(cli: string | undefined, args: string[], input?: unknown): Promise<unknown> {
   if (!cli) {
     return Promise.reject(
-      new EngineError("handoff", "the hand-off names no changewalk binary", "Open the review again from the changewalk CLI"),
+      new EngineError("cli_missing", "could not find changewalk", "Install changewalk on the editor’s PATH or in ~/.local/bin"),
     );
   }
   return new Promise((resolve, reject) => {

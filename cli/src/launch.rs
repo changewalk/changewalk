@@ -164,26 +164,16 @@ type ReviewQuery = (Vec<(&'static str, String)>, Option<String>);
 /// file that holds the change.
 fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<ReviewQuery> {
     let mut query = vec![("repo", merge_request.repo.to_string_lossy().into_owned())];
-    let mut no_review = None;
-    if let Some(base) = review_base(merge_request) {
+    let mut change = merge_request.clone();
+    // No merge base (unrelated histories) leaves the editor to pick its own.
+    if let Ok(base) = resolved_base(&change, "HEAD") {
+        change.review_base_sha = Some(base.clone());
         query.push(("base", base));
     }
-    // Zed asks the host about the change it is handed, by its number: the
-    // threads, the approvals, the linked issues. A local branch has no
-    // number, so Zed is handed the diff alone. The thin clients ask the
-    // host nothing and show the file as it is.
-    if !(merge_request.local && ide.runs_review_in_editor()) {
-        // Every editor is given the reading order and notes when they are
-        // cached. One that runs no review of its own has them made now, so
-        // it need not call the model; Zed is not kept waiting, and asks
-        // `changewalk review` itself when there are none. When the making is
-        // tried and fails, the cause is shown in the launch message.
-        let (review, problem) =
-            crate::warm::review_for_hand_off(merge_request, !ide.runs_review_in_editor());
-        no_review = problem;
-        let file = write_merge_request_file(merge_request, review)?;
-        query.push(("mr", file.to_string_lossy().into_owned()));
-    }
+    let (review, no_review) =
+        crate::warm::review_for_hand_off(&change, !ide.runs_review_in_editor());
+    let file = write_merge_request_file(&change, review)?;
+    query.push(("mr", file.to_string_lossy().into_owned()));
     Ok((query, no_review))
 }
 
@@ -209,13 +199,7 @@ fn prepare_hosted(merge_request: &MergeRequest) -> Result<(MergeRequest, Option<
             )),
         ),
     };
-    // A branch already checked out in another worktree, as a tool-managed
-    // workspace of the user's own work is, cannot be checked out again;
-    // the review opens in that worktree instead.
-    if let Some(worktree) = worktree_holding(&merge_request.repo, &merge_request.source_branch) {
-        merge_request.repo = worktree;
-    }
-    if let Some(checkout_warning) = check_out(&merge_request)? {
+    if let Some(checkout_warning) = check_out(&mut merge_request)? {
         warning.get_or_insert(checkout_warning);
     }
     Ok((merge_request, warning))
@@ -294,12 +278,22 @@ pub fn review_base(merge_request: &MergeRequest) -> Option<String> {
     )
 }
 
+pub fn resolved_base(change: &MergeRequest, head: &str) -> Result<String> {
+    if let Some(base) = &change.review_base_sha {
+        return Ok(base.clone());
+    }
+    let target = review_base(change).unwrap_or_else(|| format!("origin/{}", change.target_branch));
+    git(&change.repo, &["merge-base", &target, head])
+}
+
 /// The branch as the review reads it: the host's copy of a change's
 /// branch, but the user's own copy of a local branch, which may not be
 /// pushed.
 pub fn source_ref(merge_request: &MergeRequest) -> String {
     if merge_request.local {
         format!("refs/heads/{}", merge_request.source_branch)
+    } else if let Some(refs) = &merge_request.diff_refs {
+        refs.head_sha.clone()
     } else {
         format!("origin/{}", merge_request.source_branch)
     }
@@ -341,10 +335,47 @@ pub fn worktree_holding(repo: &Path, branch: &str) -> Option<PathBuf> {
 /// Fetches the branch, and its base for a stacked merge request, in one round
 /// trip, then checks it out or fast-forwards it if it is already local. A
 /// local branch that cannot fast-forward is kept as it is, with a warning.
-fn check_out(merge_request: &MergeRequest) -> Result<Option<String>> {
+fn check_out(merge_request: &mut MergeRequest) -> Result<Option<String>> {
+    let change_ref = match merge_request.forge {
+        forge::Forge::Github => format!("refs/pull/{}/head", merge_request.iid),
+        forge::Forge::Gitlab => format!("refs/merge-requests/{}/head", merge_request.iid),
+    };
+    let fetched = format!("refs/changewalk/{}/head", merge_request.iid);
     let repo = &merge_request.repo;
+    git(
+        repo,
+        &[
+            "fetch",
+            "--prune",
+            "origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+            &format!("+{change_ref}:{fetched}"),
+        ],
+    )?;
+    let head = git(repo, &["rev-parse", &fetched])?;
+    if let Some(refs) = &merge_request.diff_refs
+        && refs.head_sha != head
+    {
+        bail!("the change moved during checkout; reopen the review");
+    }
+    if let Ok(project) = Project::discover(repo, merge_request.forge) {
+        forge::mark_git_fetched(&project);
+    }
     let source = merge_request.source_branch.as_str();
-    let target = merge_request.target_branch.as_str();
+    let remote = format!("refs/remotes/origin/{source}");
+    if git(repo, &["rev-parse", "--verify", &remote]).ok().as_ref() != Some(&head) {
+        if !git(repo, &["status", "--porcelain"])?.is_empty() {
+            bail!(
+                "the working tree has uncommitted changes; commit or stash them before opening the fork"
+            );
+        }
+        git(repo, &["checkout", "--detach", &head])?;
+        return Ok(None);
+    }
+    if let Some(worktree) = worktree_holding(repo, source) {
+        merge_request.repo = worktree;
+    }
+    let repo = &merge_request.repo;
     let current = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     // A dirty tree is fine when the branch is already the one checked out,
     // as in the user's own worktree: the diff then shows their work in
@@ -366,22 +397,6 @@ fn check_out(merge_request: &MergeRequest) -> Result<Option<String>> {
             merge_request.forge.name()
         ));
     }
-    // Every remote branch is brought up to date: the diff is from the merge
-    // base with the target, and the base rule looks at what the target
-    // already has, so stale copies show merged work again. Should the full
-    // fetch fail, the two branches that matter are tried on their own; the
-    // target may have been deleted under a stacked merge request, in which
-    // case GitLab's base commit, already in the source branch's history,
-    // is used instead.
-    if git(repo, &["fetch", "--prune", "origin"]).is_err()
-        && git(repo, &["fetch", "origin", source, target]).is_err()
-    {
-        git(repo, &["fetch", "origin", source])?;
-    } else if let Ok(project) = Project::discover(repo, merge_request.forge) {
-        forge::mark_git_fetched(&project);
-    }
-
-    let remote = format!("origin/{source}");
     let local_exists = git(
         repo,
         &["show-ref", "--verify", &format!("refs/heads/{source}")],
@@ -400,13 +415,20 @@ fn check_out(merge_request: &MergeRequest) -> Result<Option<String>> {
             // is moved to the remote; a dirty tree is not reset over.
             if dirty_files == 0 && remote_was_at(repo, &remote, &git(repo, &["rev-parse", "HEAD"])?)
             {
-                git(repo, &["reset", "-q", "--hard", &remote])?;
+                git(repo, &["reset", "-q", "--hard", &head])?;
                 return Ok(Some(format!("{source} was reset to {remote}")));
             }
             return Ok(Some(format!(
-                "{source} has diverged from {remote} and was left alone"
+                "{source} has diverged from {remote} and was left alone; verdicts are refused until it matches"
             )));
         }
+    }
+    // A local branch ahead of the change opens as it is; the engine refuses a
+    // verdict while HEAD is not the reviewed commit.
+    if git(repo, &["rev-parse", "HEAD"])? != head {
+        warning.get_or_insert(format!(
+            "{source} differs from {remote}; verdicts are refused until it matches"
+        ));
     }
     Ok(warning)
 }
@@ -431,22 +453,18 @@ fn write_merge_request_file(
 ) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join("changewalk");
     std::fs::create_dir_all(&dir).context("creating the temporary directory")?;
-    // A local branch has no number to name the file by, and its own name
-    // may hold a slash.
-    let name = if merge_request.local {
-        let safe: String = merge_request
-            .source_branch
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        format!("local-{safe}.json")
-    } else {
-        format!("{}.json", merge_request.iid)
-    };
-    let file = dir.join(name);
-    let value = crate::engine::handoff::to_value(merge_request, review)?;
-    std::fs::write(&file, serde_json::to_string(&value)?)
-        .with_context(|| format!("writing {}", file.display()))?;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let file = dir.join(format!("review-{}-{stamp}.json", std::process::id()));
+    let output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?;
+    serde_json::to_writer(
+        output,
+        &crate::engine::handoff::to_value(merge_request, review)?,
+    )?;
     Ok(file)
 }
 
@@ -507,6 +525,7 @@ mod tests {
             draft: false,
             mine: false,
             local: false,
+            review_base_sha: None,
             counted_sha: None,
             details_current: false,
         }
@@ -550,8 +569,7 @@ mod tests {
     }
 
     /// A local branch opens in the worktree that holds it, as it is: not
-    /// pushed, not checked out again, with its uncommitted work said. Zed
-    /// is handed no change file, since it would ask the host about it.
+    /// pushed, not checked out again, with its uncommitted work reported.
     #[test]
     fn a_local_branch_opens_in_its_worktree_untouched() {
         let dir = std::env::temp_dir().join(format!("changewalk-local-{}", std::process::id()));
@@ -611,12 +629,15 @@ mod tests {
                 .map(|(key, _)| key)
                 .collect()
         };
-        assert_eq!(keys(Ide::Zed), ["repo"]);
-        assert_eq!(keys(Ide::VsCode), ["repo", "mr"]);
+        assert_eq!(keys(Ide::Zed), ["repo", "base", "mr"]);
+        assert_eq!(keys(Ide::VsCode), ["repo", "base", "mr"]);
         let (query, _) = review_query(Ide::Cursor, &prepared).unwrap();
-        assert!(query[1].1.ends_with("local-feature-work.json"), "{query:?}");
+        assert_ne!(
+            query[2].1,
+            review_query(Ide::Zed, &prepared).unwrap().0[2].1
+        );
         let written: MergeRequest =
-            serde_json::from_str(&fs::read_to_string(&query[1].1).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(&query[2].1).unwrap()).unwrap();
         assert!(written.local);
 
         // Once the worktree is gone there is nothing to open.
@@ -676,8 +697,21 @@ mod tests {
         // First review: the clone gets a local topic at the remote's tip.
         sh(&repo, &["fetch", "-q", "origin"]);
         sh(&repo, &["checkout", "-q", "main"]);
-        let mr = merge_request(&repo, "topic", "main");
-        assert_eq!(check_out(&mr).unwrap(), None);
+        let mut mr = merge_request(&repo, "topic", "main");
+        let publish = || {
+            sh(
+                &author,
+                &[
+                    "push",
+                    "-q",
+                    "--force",
+                    "origin",
+                    "topic:refs/merge-requests/1/head",
+                ],
+            )
+        };
+        publish();
+        assert_eq!(check_out(&mut mr).unwrap(), None);
         let first_tip = sh(&repo, &["rev-parse", "HEAD"]);
 
         // The author rewrites the branch, so the clone's copy diverges.
@@ -686,9 +720,10 @@ mod tests {
             &["commit", "-q", "--amend", "-m", "work, reworded"],
         );
         sh(&author, &["push", "-q", "--force", "origin", "topic"]);
+        publish();
         let rewritten = sh(&author, &["rev-parse", "HEAD"]);
 
-        let warning = check_out(&mr).unwrap().unwrap();
+        let warning = check_out(&mut mr).unwrap().unwrap();
         assert!(warning.contains("was reset"), "{warning}");
         assert_eq!(sh(&repo, &["rev-parse", "HEAD"]), rewritten);
         assert_ne!(first_tip, rewritten);
@@ -700,9 +735,21 @@ mod tests {
             &["commit", "-q", "--amend", "-m", "work, reworded twice"],
         );
         sh(&author, &["push", "-q", "--force", "origin", "topic"]);
-        let warning = check_out(&mr).unwrap().unwrap();
+        publish();
+        let warning = check_out(&mut mr).unwrap().unwrap();
         assert!(warning.contains("left alone"), "{warning}");
         assert_eq!(sh(&repo, &["rev-parse", "HEAD"]), own);
+
+        // A fork can name its branch main while origin/main points elsewhere.
+        mr.source_branch = "main".into();
+        let main = sh(&repo, &["rev-parse", "main"]);
+        check_out(&mut mr).unwrap();
+        assert_eq!(
+            sh(&repo, &["rev-parse", "HEAD"]),
+            sh(&author, &["rev-parse", "topic"])
+        );
+        assert_eq!(sh(&repo, &["rev-parse", "main"]), main);
+        assert_eq!(sh(&repo, &["rev-parse", "topic"]), own);
 
         fs::remove_dir_all(&dir).ok();
     }

@@ -12,7 +12,7 @@ import * as path from "path";
 import { Handoff, OrderedFile, changeNumber, readHandoff } from "./handoff";
 import { GitApi, activateGitExtension } from "./git";
 import { EngineError } from "./engine";
-import { ReviewLaunch, ackFileIsSafe, changedFiles, fallbackBase, order, parseReviewUri, resolveBase } from "./review";
+import { FileChange, ReviewLaunch, ackFileIsSafe, changedFiles, fallbackBase, order, parseReviewUri, resolveBase } from "./review";
 import { ReviewSession } from "./session";
 
 /** A URI scheme whose content is always empty, for the base side of an
@@ -92,7 +92,10 @@ async function handleUri(uri: vscode.Uri): Promise<void> {
 
 async function openReview(launch: ReviewLaunch): Promise<void> {
   const handoff = await readHandoff(launch.mr);
-  const repo = launch.repo ?? firstWorkspaceFolder();
+  const repo = launch.repo ?? handoff.repo ?? firstWorkspaceFolder();
+  if (launch.repo && handoff.repo && (await fs.realpath(launch.repo)) !== (await fs.realpath(handoff.repo))) {
+    throw new Error("the review URL and hand-off name different worktrees");
+  }
   if (!repo) {
     throw new Error("no repository for the review; open the clone, or launch from the CLI");
   }
@@ -102,19 +105,14 @@ async function openReview(launch: ReviewLaunch): Promise<void> {
   }
 
   const baseRef = launch.base ?? fallbackBase(handoff.target_branch);
-  const baseSha = await resolveBase(repo, baseRef);
-  const entries = await changedFiles(repo, baseRef);
-  if (entries.length === 0) {
+  const baseSha = handoff.review_base_sha ?? await resolveBase(repo, baseRef);
+  const entries = await changedFiles(repo, baseSha, !!handoff.local);
+  if (entries.size === 0) {
     void vscode.window.showInformationMessage(`${changeNumber(handoff)} has no changed files to review.`);
     return;
   }
-  const added = new Set(entries.filter((entry) => entry.added).map((entry) => entry.path));
-  const files = order(
-    entries.map((entry) => entry.path),
-    handoff,
-  );
-
-  await openDiff(handoff, repo, git, baseSha, files, added);
+  const files = order([...entries.keys()], handoff);
+  await openDiff(handoff, repo, git, baseSha, files, entries);
 
   active?.dispose();
   void vscode.commands.executeCommand("setContext", "changewalk.reviewing", true);
@@ -125,7 +123,7 @@ async function openReview(launch: ReviewLaunch): Promise<void> {
     repo,
     reading: readingOrder(handoff, files),
     files,
-    leftUri: (file) => (added.has(file) ? undefined : git.toGitUri(vscode.Uri.file(path.join(repo, file)), baseSha)),
+    leftUri: (file) => (entries.get(file) === "A" ? undefined : git.toGitUri(vscode.Uri.file(path.join(repo, file)), baseSha)),
     openChangesSinceReview: (sha) => openDiffAgainst(handoff, repo, git, sha),
   });
   await active.start();
@@ -138,16 +136,14 @@ async function openDiff(
   git: GitApi,
   baseSha: string,
   files: string[],
-  added: Set<string>,
+  entries: Map<string, FileChange>,
 ): Promise<void> {
   const resources = files.map((file) => {
     const fileUri = vscode.Uri.file(path.join(repo, file));
-    // An added file has no content at the base, so its left side is empty
-    // rather than a git URI that would fail to resolve.
-    const original = added.has(file)
-      ? vscode.Uri.from({ scheme: EMPTY_SCHEME, path: file })
-      : git.toGitUri(fileUri, baseSha);
-    return [fileUri, original, fileUri] as [vscode.Uri, vscode.Uri, vscode.Uri];
+    const empty = vscode.Uri.from({ scheme: EMPTY_SCHEME, path: file });
+    const status = entries.get(file);
+    const original = status === "A" ? empty : git.toGitUri(fileUri, baseSha);
+    return [fileUri, original, status === "D" ? empty : fileUri];
   });
   const title = `Review ${changeNumber(handoff)} · ${handoff.title}`;
   await vscode.commands.executeCommand("vscode.changes", title, resources);
@@ -155,13 +151,12 @@ async function openDiff(
 
 /** Opens the diff against a commit, with the same files in the same order. */
 async function openDiffAgainst(handoff: Handoff, repo: string, git: GitApi, sha: string): Promise<void> {
-  const entries = await changedFiles(repo, sha);
-  if (entries.length === 0) {
+  const entries = await changedFiles(repo, sha, !!handoff.local);
+  if (entries.size === 0) {
     void vscode.window.showInformationMessage("Nothing has changed since your review.");
     return;
   }
-  const added = new Set(entries.filter((entry) => entry.added).map((entry) => entry.path));
-  await openDiff(handoff, repo, git, sha, entries.map((entry) => entry.path), added);
+  await openDiff(handoff, repo, git, sha, [...entries.keys()], entries);
 }
 
 /** The reading order of the files, with each file's reason and notes where the CLI sent them. */

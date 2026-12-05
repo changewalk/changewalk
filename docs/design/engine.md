@@ -6,7 +6,7 @@ and call it for everything that touches a host, a model, or the review cache.
 ```
                  hand-off v1 (file)                        changewalk <subcommand> --json [--stream]
 changewalk TUI ─────────────────────► Zed / VS Code / Cursor ──────────────────────────────────────► changewalk
-   │  writes: change + review + cli path          render only                                          │
+   │  writes: change + review                     render only                                          │
    └─ GitLab + GitHub client, tokens, model access, prompts, review cache ◄────────────────────────────┘
 ```
 
@@ -23,15 +23,16 @@ No editor holds a prompt, a model call, a host client, or a cache key.
 
 ## Hand-off v1
 
-The CLI writes `$TMPDIR/changewalk/<iid>.json` (or `local-<branch>.json`)
-and opens `<scheme>://…/review?repo=<dir>&base=<ref>&mr=<file>`. The scheme
+The CLI writes a new `$TMPDIR/changewalk/review-<pid>-<time>.json` for each
+launch, readable only by the user, so two open reviews never share one, and
+opens `<scheme>://…/review?repo=<dir>&base=<ref>&mr=<file>`. The scheme
 is `zed-changewalk` for changewalk's Zed (its own app, beside a stock Zed),
 and `vscode` or `cursor` for the extension.
 
 ```jsonc
 {
   "schema": 1,                       // the version handshake, below
-  "cli": "/opt/homebrew/bin/changewalk", // absolute: GUI apps do not get the shell PATH
+  "cli": "/opt/homebrew/bin/changewalk", // ignored: editors find the installed CLI themselves
   "iid": 42, "title": "…", "description": "…", "author": {"name": "…", "username": "…"},
   "source_branch": "feature", "target_branch": "main",
   "web_url": "https://gitlab.example/group/project/-/merge_requests/42",
@@ -39,6 +40,7 @@ and `vscode` or `cursor` for the extension.
   "repo": "/path/to/clone",          // the worktree the branch is checked out in
   "local": false,                    // a branch with no change on the host yet
   "diff_refs": {"base_sha": "…", "head_sha": "…", "start_sha": "…"},
+  "review_base_sha": "…",            // the merge base the diff and the notes both use
   "approved_by": [], "user_has_approved": false, "additions": 0, "deletions": 0,
   "review": {"order": [{"path": "src/a.rs", "reason": "…", "notes": [{"line": 3, "text": "…"}]}]}
   // "review" is null when no order is cached and none was made
@@ -46,6 +48,13 @@ and `vscode` or `cursor` for the extension.
 ```
 
 The change fields keep GitLab's shape; a pull request is carried in it.
+
+The hand-off is not trusted. Editors run the `changewalk` they find on `PATH`
+or in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` or `/usr/local/bin`,
+not a path in the file. The engine talks only to the clone's `origin` host,
+and refuses a hand-off whose `web_url` is not that change's page. A verdict
+names `diff_refs.head_sha`, and is refused when the checkout or the host has
+moved past it.
 
 `review` is in every hand-off, for every editor:
 

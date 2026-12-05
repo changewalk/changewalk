@@ -146,6 +146,7 @@ impl Pull {
             draft: self.draft,
             mine,
             local: false,
+            review_base_sha: None,
             counted_sha: None,
             details_current: false,
         }

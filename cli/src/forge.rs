@@ -82,6 +82,49 @@ impl Forge {
         }
     }
 
+    fn env_token_host(self) -> String {
+        let (variable, public_host) = match self {
+            Forge::Gitlab => ("GITLAB_HOST", "gitlab.com"),
+            Forge::Github => ("GH_HOST", "github.com"),
+        };
+        // glab accepts a URL here, such as `https://gitlab.example/`.
+        std::env::var(variable)
+            .ok()
+            .map(|value| {
+                let value = value.trim();
+                let host = value.split_once("://").map_or(value, |(_, rest)| rest);
+                host.trim_end_matches('/').to_string()
+            })
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| public_host.to_string())
+    }
+
+    pub fn env_token(self, host: &str) -> Option<(&'static str, String)> {
+        if !self.env_token_host().eq_ignore_ascii_case(host) {
+            return None;
+        }
+        self.token_vars().iter().find_map(|&var| {
+            let token = std::env::var(var).ok()?.trim().to_string();
+            (!token.is_empty()).then_some((var, token))
+        })
+    }
+
+    pub fn login_command(self) -> Command {
+        let mut command = Command::new(self.cli());
+        for var in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GITLAB_TOKEN",
+            "GLAB_TOKEN",
+            "OAUTH_TOKEN",
+        ] {
+            command.env_remove(var);
+        }
+        command
+    }
+
     /// The token scopes the tool needs, as a 403 hint.
     fn token_scopes(self) -> &'static str {
         match self {
@@ -160,6 +203,8 @@ pub struct MergeRequest {
     /// parent change is in the list.
     #[serde(skip)]
     pub stacked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_base_sha: Option<String>,
     /// Who has approved, by name. A list reply does not carry this; it
     /// comes from the details request.
     #[serde(default)]
@@ -407,11 +452,7 @@ pub fn describe(forge: Forge, host: &str, error: &ureq::Error) -> String {
     if matches!(error, ureq::Error::Status(401, _)) {
         forget_credentials(forge, host);
     }
-    let env_token = forge
-        .token_vars()
-        .iter()
-        .copied()
-        .find(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()));
+    let env_token = forge.env_token(host).map(|(var, _)| var);
     describe_failure(forge, host, error, env_token)
 }
 
@@ -511,21 +552,20 @@ fn forget_credentials(forge: Forge, host: &str) {
 }
 
 fn ask_for_token(forge: Forge, host: &str, vars: &[&str], cli_args: &[&str]) -> Result<String> {
-    for var in vars {
-        if let Some(token) = std::env::var_os(var) {
-            let token = token.to_string_lossy().trim().to_string();
-            if !token.is_empty() {
-                return Ok(token);
-            }
-        }
+    if let Some((_, token)) = forge.env_token(host) {
+        return Ok(token);
     }
     let cli = forge.cli();
-    let output = Command::new(cli).args(cli_args).output().with_context(|| {
-        format!(
-            "running {cli}; install it and run `{cli} auth login`, or set {}",
-            vars.join(" or ")
-        )
-    })?;
+    let output = forge
+        .login_command()
+        .args(cli_args)
+        .output()
+        .with_context(|| {
+            format!(
+                "running {cli}; install it and run `{cli} auth login`, or set {}",
+                vars.join(" or ")
+            )
+        })?;
     let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !output.status.success() || token.is_empty() {
         bail!(
@@ -886,6 +926,7 @@ mod tests {
             draft: false,
             mine: false,
             local: false,
+            review_base_sha: None,
             counted_sha: None,
             details_current: false,
         }

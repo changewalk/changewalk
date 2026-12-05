@@ -13,7 +13,7 @@ use super::{
     Code, Failure, Host, Issue, Note, ReviewerState, Standing, Thread, Threads, Upload,
     http_failure,
 };
-use crate::forge::{self, DiffRefs, Project};
+use crate::forge::{self, DiffRefs};
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,28 +31,18 @@ pub struct GitHub {
 }
 
 impl GitHub {
-    /// The pull request the hand-off names, in the repository its page is
-    /// in; the clone's origin when the page does not say.
     pub fn new(handoff: &Handoff) -> Result<Self> {
         let merge_request = &handoff.merge_request;
-        let (host, owner, name) = match handoff.web_parts() {
-            Some((origin, parts)) if parts.len() >= 2 => {
-                let host = origin.split_once("://").map_or(&*origin, |(_, host)| host);
-                (host.to_string(), parts[0].clone(), parts[1].clone())
-            }
-            _ => {
-                let project = Project::discover(&merge_request.repo, merge_request.forge)?;
-                let (owner, name) = project.owner_and_name()?;
-                (project.host.clone(), owner.to_string(), name.to_string())
-            }
-        };
+        let project = handoff.project()?;
+        let host = project.host.clone();
+        let (owner, name) = project.owner_and_name()?;
         let token = crate::github::token(&host).map_err(|error| {
             Failure::new(Code::Auth, format!("{error:#}")).hint(login_hint(&host))
         })?;
         Ok(Self {
             host,
-            owner,
-            name,
+            owner: owner.to_owned(),
+            name: name.to_owned(),
             number: merge_request.iid,
             token,
         })
@@ -185,9 +175,20 @@ impl GitHub {
         Ok(())
     }
 
-    fn review(&self, event: &str, body: Option<&str>, what: &str) -> Result<()> {
+    fn review(&self, event: &str, body: Option<&str>, head: &str, what: &str) -> Result<()> {
         let url = self.repo_url(&format!("pulls/{}/reviews", self.number));
-        let mut payload = json!({ "event": event });
+        let pull: Value = self.json(
+            &self.repo_url(&format!("pulls/{}", self.number)),
+            "checking the reviewed commit",
+        )?;
+        if pull["head"]["sha"].as_str() != Some(head) {
+            return Err(Failure::new(
+                Code::Host,
+                "the pull request head changed; reopen the review before posting a verdict",
+            )
+            .into());
+        }
+        let mut payload = json!({ "event": event, "commit_id": head });
         if let Some(body) = body {
             payload["body"] = json!(body);
         }
@@ -412,21 +413,21 @@ impl Host for GitHub {
         Ok((format!("comment:{}", comment.id), Some(comment.id)))
     }
 
-    fn set_approval(&self, approve: bool) -> Result<()> {
-        if approve {
-            return self.review("APPROVE", None, "approving");
+    fn set_approval(&self, head: Option<&str>) -> Result<()> {
+        if let Some(head) = head {
+            return self.review("APPROVE", None, head, "approving");
         }
         self.dismiss_my_latest("APPROVED", "Approval withdrawn.")
     }
 
-    fn set_changes_requested(&self, requested: bool, body: &str) -> Result<()> {
-        if requested {
+    fn set_changes_requested(&self, head: Option<&str>, body: &str) -> Result<()> {
+        if let Some(head) = head {
             let body = if body.is_empty() {
                 "Requesting changes."
             } else {
                 body
             };
-            return self.review("REQUEST_CHANGES", Some(body), "requesting changes");
+            return self.review("REQUEST_CHANGES", Some(body), head, "requesting changes");
         }
         self.dismiss_my_latest("CHANGES_REQUESTED", "Request for changes withdrawn.")
     }

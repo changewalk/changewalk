@@ -28,7 +28,6 @@
 # show when a new Zed release needs a refresh with script/sync-zed.sh.
 #
 # Environment overrides:
-#   ZED_BUILD_DIR     where to clone Zed   (default ~/.cache/changewalk/zed-check)
 #   ZED_UPSTREAM_URL  upstream Zed remote  (default https://github.com/zed-industries/zed.git)
 #
 # Exit status: 0 if the whole series applies, non-zero otherwise.
@@ -40,7 +39,6 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_DIR="$REPO_DIR/editors/zed-patches"
 
 UPSTREAM_URL="${ZED_UPSTREAM_URL:-https://github.com/zed-industries/zed.git}"
-BUILD_DIR="${ZED_BUILD_DIR:-$HOME/.cache/changewalk/zed-check}"
 
 die() { echo "ERROR: $1" >&2; exit 1; }
 
@@ -80,7 +78,8 @@ shopt -u nullglob
 # and keep the unique set (dropping "." for root-level files, which cone-mode
 # sparse-checkout always includes anyway). This is what we ask Zed for, so the
 # set stays in step with the patches with zero manual upkeep.
-mapfile -t SPARSE_DIRS < <(
+SPARSE_DIRS=()
+while IFS= read -r dir; do SPARSE_DIRS+=("$dir"); done < <(
     grep -h '^diff --git ' "${PATCHES[@]}" \
         | sed -E 's#^diff --git a/##; s# b/.*##' \
         | xargs -n1 dirname \
@@ -89,14 +88,15 @@ mapfile -t SPARSE_DIRS < <(
 )
 [ "${#SPARSE_DIRS[@]}" -gt 0 ] || die "could not determine any paths from the patches"
 
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/changewalk-zed-check.XXXXXXXX")"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+
 echo "==> Target ref   : $REF"
 echo "==> Build dir    : $BUILD_DIR"
 echo "==> Patches      : ${#PATCHES[@]}"
 echo "==> Sparse dirs  : ${#SPARSE_DIRS[@]} (${SPARSE_DIRS[*]})"
 
 # --- fresh, minimal clone --------------------------------------------------
-rm -rf "$BUILD_DIR"
-mkdir -p "$BUILD_DIR"
 git -C "$BUILD_DIR" init --quiet
 # `git am` records commits, so it needs an identity. Set a throwaway one local
 # to this build dir, so the script works on a bare CI runner with no global
@@ -114,7 +114,7 @@ git -C "$BUILD_DIR" sparse-checkout init --cone
 git -C "$BUILD_DIR" sparse-checkout set "${SPARSE_DIRS[@]}"
 
 echo "==> Fetching $REF (depth 1, blobless) ..."
-git -C "$BUILD_DIR" fetch --quiet --depth 1 --filter=blob:none --tags --force \
+git -C "$BUILD_DIR" fetch --quiet --depth 1 --filter=blob:none --no-tags \
     origin "$REF" \
     || die "cannot fetch upstream ref '$REF' from $UPSTREAM_URL"
 
@@ -132,5 +132,4 @@ else
     STATUS=1
 fi
 
-rm -rf "$BUILD_DIR"
 exit "$STATUS"

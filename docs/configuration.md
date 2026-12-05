@@ -44,8 +44,9 @@ and its integration, and model access (`changewalk doctor --help`).
 | `CHANGEWALK_ORDER_MODEL` | Model for the reading order (default `claude-sonnet-5-5`) |
 | `CHANGEWALK_NOTES_MODEL` | Model for the notes (default `claude-sonnet-5-5`) |
 | `ANTHROPIC_API_KEY` | Anthropic API key. Without it, changewalk uses the `claude` command. |
-| `GITLAB_TOKEN` | GitLab token, if you do not use `glab` |
-| `GITHUB_TOKEN`, `GH_TOKEN` | GitHub token, if you do not use `gh` |
+| `GITLAB_TOKEN` | GitLab token, if you do not use `glab`. Sent only to `GITLAB_HOST` (default `gitlab.com`) |
+| `GITHUB_TOKEN`, `GH_TOKEN` | GitHub token, if you do not use `gh`. Sent only to `GH_HOST` (default `github.com`) |
+| `GITLAB_HOST`, `GH_HOST` | The one host the token above belongs to. Other hosts use `glab` or `gh` |
 
 `CHANGEWALK_APP` replaces the old `ZED_APP`, and `CHANGEWALK_REPOS` replaces
 the old `DIFFWALK_REPOS` and `ZED_REVIEW_REPOS`, which are no longer read.
