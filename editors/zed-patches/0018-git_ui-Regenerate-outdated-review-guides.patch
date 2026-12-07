@@ -1,0 +1,49 @@
+From: changewalk <changewalk@users.noreply.github.com>
+Subject: [PATCH] git_ui: Regenerate outdated review guides
+
+Discard saved guides from the old description parser while retaining the
+review target. Fetch current explanations through the CLI.
+---
+
+diff --git a/crates/git_ui/src/review_host.rs b/crates/git_ui/src/review_host.rs
+--- a/crates/git_ui/src/review_host.rs
++++ b/crates/git_ui/src/review_host.rs
+@@ -240,7 +240,8 @@
+     }
+     let review = value
+         .get("review")
+-        .filter(|review| !review.is_null())
++        // Older guides used fragments from the MR description; regenerate them.
++        .filter(|review| review.get("guide_version").and_then(Value::as_u64) == Some(1))
+         .cloned();
+     let merge_request: MergeRequest =
+         serde_json::from_value(value).context("the hand-off is not the expected JSON")?;
+@@ -701,7 +702,7 @@
+     fn a_hand_off_carries_its_review() {
+         let text = json!({"schema": 1, "cli": "/usr/local/bin/changewalk", "iid": 7,
+             "web_url": "https://gitlab.example/group/project/-/merge_requests/7", "title": "A change",
+-            "review": {"order": [{"path": "a.rs", "reason": "first", "notes": []}]}})
++            "review": {"guide_version": 1, "order": [{"path": "a.rs", "reason": "first", "notes": []}]}})
+         .to_string();
+         let handoff =
+             parse_handoff(&text, Path::new("/tmp/changewalk/7.json"), "/clone".into()).unwrap();
+@@ -716,6 +717,19 @@
+                 .review
+                 .is_none()
+         );
++    }
++
++    #[test]
++    fn old_guides_are_regenerated_without_losing_the_review_target() {
++        let text = json!({"schema": 1, "cli": "/usr/local/bin/changewalk", "iid": 7,
++            "web_url": "https://gitlab.example/group/project/-/merge_requests/7",
++            "review": {"order": [{"path": "a.rs", "reason": "read_state", "notes": []}]}})
++        .to_string();
++        let handoff = parse_handoff(&text, Path::new("/tmp/7.json"), "/clone".into())
++            .expect("the review target remains valid");
++        assert_eq!(handoff.merge_request.iid, 7);
++        assert!(handoff.review.is_none());
++        assert_eq!(handoff.engine.handoff, PathBuf::from("/tmp/7.json"));
+     }
+ 
+     #[test]

@@ -1,0 +1,82 @@
+From: changewalk <changewalk@users.noreply.github.com>
+Subject: [PATCH] git_ui: Make review guides easier to read
+
+Use semibold text and an accent icon in a single-line band with a thin
+edge. Capitalise opening prose while preserving code and file names.
+---
+
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -3459,7 +3459,8 @@
+     /// file mentions can be clicked.
+     fn review_note_markdown(&self, text: &str, cx: &mut Context<Self>) -> Entity<Markdown> {
+         let known: Vec<RepoPath> = self.buffer_subscriptions.keys().cloned().collect();
+-        let source: SharedString = link_file_references(text, &known).into();
++        let source: SharedString =
++            capitalise_review_note(&link_file_references(text, &known)).into();
+         cx.new(|cx| Markdown::new(source, None, None, cx))
+     }
+ 
+@@ -3545,13 +3546,13 @@
+                             .pr_2()
+                             .gap_2()
+                             .overflow_hidden()
+-                            .border_l_2()
++                            .border_l_1()
+                             .border_color(colors.text_accent)
+                             .bg(colors.text_accent.opacity(0.12))
+                             .child(
+                                 Icon::new(IconName::Sparkle)
+-                                    .size(IconSize::Small)
+-                                    .color(Color::Accent),
++                                    .size(IconSize::Medium)
++                                    .color(Color::Custom(colors.icon_accent)),
+                             )
+                             .child(render_review_note(markdown.clone(), this.clone(), cx))
+                             .into_any_element()
+@@ -4463,6 +4464,35 @@
+         .unwrap_or(0)
+ }
+ 
++/// Capitalise opening prose without changing code or file links.
++fn capitalise_review_note(text: &str) -> String {
++    let prose = text.trim_start_matches(|c: char| {
++        c.is_whitespace() || matches!(c, '*' | '_' | '"' | '\'' | '“' | '‘' | '(')
++    });
++    let word = prose
++        .split_whitespace()
++        .next()
++        .unwrap_or_default()
++        .trim_end_matches([
++            '.', ',', ';', ':', '!', '?', '*', '_', '"', '\'', '”', '’', ')',
++        ]);
++    let Some(first) = prose.chars().next().filter(|c| c.is_lowercase()) else {
++        return text.to_string();
++    };
++    if !word
++        .chars()
++        .all(|c| c.is_lowercase() || matches!(c, '\'' | '’'))
++    {
++        return text.to_string();
++    }
++    format!(
++        "{}{}{}",
++        &text[..text.len() - prose.len()],
++        first.to_uppercase(),
++        &prose[first.len_utf8()..]
++    )
++}
++
+ /// A note's text as a markdown element: selectable, with file mentions as
+ /// links that move the diff to the file.
+ fn render_review_note(
+@@ -4471,6 +4501,8 @@
+     cx: &mut editor::display_map::BlockContext,
+ ) -> AnyElement {
+     let mut style = editor::hover_markdown_style(cx.window, cx.app);
++    style.base_text_style.font_weight = FontWeight::SEMIBOLD;
++    style.inline_code.font_weight = Some(FontWeight::SEMIBOLD);
+     style.link.color = Some(cx.theme().colors().text_accent);
+     style.link.underline = Some(gpui::UnderlineStyle {
+         thickness: px(1.),

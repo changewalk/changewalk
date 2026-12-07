@@ -42,7 +42,7 @@ and `vscode` or `cursor` for the extension.
   "diff_refs": {"base_sha": "…", "head_sha": "…", "start_sha": "…"},
   "review_base_sha": "…",            // the merge base the diff and the notes both use
   "approved_by": [], "user_has_approved": false, "additions": 0, "deletions": 0,
-  "review": {"order": [{"path": "src/a.rs", "reason": "…", "notes": [{"line": 3, "text": "…"}]}]}
+  "review": {"guide_version": 1, "order": [{"path": "src/a.rs", "reason": "…", "notes": [{"line": 3, "text": "…"}]}]}
   // "review" is null when no order is cached and none was made
 }
 ```
@@ -66,6 +66,13 @@ moved past it.
 When the CLI launches a Zed that is not running yet, it passes
 `ANTHROPIC_API_KEY` to it with `open --env`: Zed runs the CLI as a child, and
 a Zed started from the Dock has no shell environment. Nothing else is passed.
+
+`guide_version` identifies the guide generation rules. Zed regenerates guides
+from hand-offs without version 1, while keeping the review target. The CLI cache
+key includes this version and both prompts so changed instructions take effect.
+An author's reading list controls file order only; explanations come from the model.
+The comparison starts at the branch's merge base, as in the editor, so later
+changes on the target branch do not enter the prompts.
 
 ### Version handshake
 
@@ -104,7 +111,7 @@ Every engine subcommand:
 
 | Subcommand | stdin | stdout |
 | --- | --- | --- |
-| `review [--cached] [--stream]` | – | `{"review": {"order": [...]} \| null}` (makes one with the model unless `--cached`) |
+| `review [--cached] [--stream]` | – | `{"review": {"guide_version": 1, "order": [...]} \| null}` (makes one with the model unless `--cached`) |
 | `threads` | – | `{"on_lines": [Thread], "on_change": [Thread]}` |
 | `standing` | – | `{"user_name": "Ada", "approved_by": ["Bo"], "user_has_approved": false, "reviewer_state": "unreviewed\|reviewed\|requested_changes\|approved"}` |
 | `issues` | – | `{"issues": [{"iid": 7, "title": "…", "web_url": "…", "description": "…"}]}` |
@@ -164,10 +171,10 @@ subcommand gives without `--stream`, or the error JSON:
 
 ```
 $ changewalk review --handoff 42.json --stream
-{"order":[{"path":"b.rs","reason":"the caller","notes":[]},{"path":"a.rs","reason":"…","notes":[]}]}
+{"guide_version":1,"order":[{"path":"b.rs","reason":"Retries failed requests up to three times.","notes":[]},{"path":"a.rs","reason":"…","notes":[]}]}
 {"notes":{"path":"a.rs","notes":[{"line":1,"text":"…"}]}}
 {"notes":{"path":"b.rs","notes":[{"line":4,"text":"…"}]}}
-{"review":{"order":[…every entry with its notes…]}}
+{"review":{"guide_version":1,"order":[…every entry with its notes…]}}
 
 $ changewalk ask general-reply --handoff 42.json --stream < context.json
 {"delta":"Fair "}

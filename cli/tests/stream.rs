@@ -201,16 +201,22 @@ fn review_streams_the_order_then_each_files_notes() {
     fs::write(clone.join("b.rs"), "fn b() {}\n").unwrap();
     git(&clone, &["add", "."]);
     git(&clone, &["commit", "-q", "-m", "work"]);
+    git(&clone, &["checkout", "-q", "main"]);
+    fs::write(clone.join("unrelated.rs"), "fn unrelated() {}\n").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "main advanced"]);
+    git(&clone, &["checkout", "-q", "feature"]);
     git(&clone, &["push", "-q", "origin", "main", "feature"]);
     git(&clone, &["remote", "set-head", "origin", "main"]);
 
     // The order prompt and the notes prompt open differently.
-    let order =
-        r#"[{"path": "b.rs", "reason": "the caller"}, {"path": "a.rs", "reason": "the callee"}]"#;
+    let order = r#"[{"path": "a.rs", "reason": "Returns the current decision stage."}, {"path": "b.rs", "reason": "Reads the decision stage before starting a run."}]"#;
     let notes_a = r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "A"}]},"#;
     let notes_b = r#" {"path": "b.rs", "notes": [{"line": 1, "note": "B"}]}]"#;
     scratch.claude(&format!(
-        "if grep -q 'read a diff in the best order' ; then\n{}\n{}\nelse\n{}\n{}\n{}\nfi",
+        "review_prompt=$(cat)\n\
+         if printf '%s' \"$review_prompt\" | grep -q 'unrelated.rs'; then exit 1; fi\n\
+         if printf '%s' \"$review_prompt\" | grep -q 'read a diff in the best order'; then\n{}\n{}\nelse\n{}\n{}\n{}\nfi",
         delta(order),
         result(order),
         delta(notes_a),
@@ -219,6 +225,7 @@ fn review_streams_the_order_then_each_files_notes() {
     ));
     let handoff = scratch.handoff(
         json!({"schema": 1, "iid": 3, "title": "Work", "source_branch": "feature",
+        "description": "**Review order:** `b.rs` (`read_state`) → `a.rs` (when a run reads again) → `missing.py` (metadata on each call).",
         "target_branch": "main", "web_url": "", "forge": "gitlab", "repo": clone}),
     );
     let handoff = handoff.to_str().unwrap();
@@ -234,6 +241,15 @@ fn review_streams_the_order_then_each_files_notes() {
             .collect()
     };
     assert_eq!(paths(&lines[0]["order"]), ["b.rs", "a.rs"]);
+    assert_eq!(lines[0]["guide_version"], json!(1));
+    assert_eq!(
+        lines[0]["order"][0]["reason"],
+        json!("Reads the decision stage before starting a run.")
+    );
+    assert_eq!(
+        lines[0]["order"][1]["reason"],
+        json!("Returns the current decision stage.")
+    );
     assert_eq!(
         lines[1],
         json!({"notes": {"path": "a.rs", "notes": [{"line": 1, "text": "A"}]}})
@@ -251,5 +267,10 @@ fn review_streams_the_order_then_each_files_notes() {
     let (lines, code) = scratch.run(&["review", "--handoff", handoff, "--stream"], "");
     assert_eq!(code, 0, "{lines:?}");
     assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["review"]["guide_version"], json!(1));
+    assert_eq!(
+        lines[0]["review"]["order"][0]["reason"],
+        json!("Reads the decision stage before starting a run.")
+    );
     assert_eq!(paths(&lines[0]["review"]["order"]), ["b.rs", "a.rs"]);
 }

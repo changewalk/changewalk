@@ -19,8 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const ORDER_EXCERPT_BYTES_PER_FILE: usize = 800;
-const ORDER_EXCERPT_BYTES_TOTAL: usize = 16_000;
+const REVIEW_GUIDE_VERSION: u64 = 1;
+const ORDER_PROMPT: &str = include_str!("review_order_prompt.txt");
+const NOTES_PROMPT: &str = include_str!("review_notes_prompt.txt");
 const MAX_EXCERPT_BYTES_PER_FILE: usize = 6_000;
 const MAX_EXCERPT_BYTES_TOTAL: usize = 60_000;
 pub(crate) const MAX_CONTEXT_BYTES: usize = 6_000;
@@ -51,9 +52,12 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// The cache file for a diff of `head_sha` against `base_ref` in the clone
-/// at `work_dir`, as the fork names it.
+/// at `work_dir`. Prompt changes must not reuse older explanations.
 fn cache_file(work_dir: &Path, base_ref: &str, head_sha: &str) -> Option<PathBuf> {
-    let key = format!("{}\n{base_ref}\n{head_sha}", work_dir.display());
+    let key = format!(
+        "{}\n{base_ref}\n{head_sha}\n{REVIEW_GUIDE_VERSION}\n{ORDER_PROMPT}\n{NOTES_PROMPT}",
+        work_dir.display()
+    );
     let hash = format!("{:x}", Sha1::digest(key.as_bytes()));
     Some(cache_dir()?.join(format!("order-{hash}.json")))
 }
@@ -175,13 +179,19 @@ pub fn review_streaming(
         }
         let access = ModelAccess::find().context("no model for the local review")?;
         let entries = make_order(merge_request, &access, &files, on_event)?;
-        return Ok(Some(serde_json::json!({ "order": entries })));
+        return Ok(Some(serde_json::json!({
+            "guide_version": REVIEW_GUIDE_VERSION,
+            "order": entries,
+        })));
     }
     let cached = || -> Option<serde_json::Value> {
         let target = order_target(&project, merge_request)?;
         let text = std::fs::read_to_string(&target.file).ok()?;
         let cached: CachedOrder = serde_json::from_str(&text).ok()?;
-        Some(serde_json::json!({ "order": cached.entries }))
+        Some(serde_json::json!({
+            "guide_version": REVIEW_GUIDE_VERSION,
+            "order": cached.entries,
+        }))
     };
     if let Some(review) = cached() {
         return Ok(Some(review));
@@ -249,11 +259,11 @@ fn make_order(
         access,
         &order_model,
         &build_prompt(
-            include_str!("review_order_prompt.txt"),
+            ORDER_PROMPT,
             &context,
             files,
-            ORDER_EXCERPT_BYTES_PER_FILE,
-            ORDER_EXCERPT_BYTES_TOTAL,
+            MAX_EXCERPT_BYTES_PER_FILE,
+            MAX_EXCERPT_BYTES_TOTAL,
         ),
     )?;
     let order_entries = parse_entries(&order_reply, &known)?;
@@ -269,7 +279,10 @@ fn make_order(
         })
         .collect::<Vec<_>>();
     entries = with_pinned_first(entries, &pinned);
-    on_event(serde_json::json!({ "order": entries }));
+    on_event(serde_json::json!({
+        "guide_version": REVIEW_GUIDE_VERSION,
+        "order": entries,
+    }));
 
     // Each file's notes go out as soon as the model has written them, so
     // the first files of the order are annotated while the rest come.
@@ -278,7 +291,7 @@ fn make_order(
         access,
         &notes_model,
         &build_prompt(
-            include_str!("review_notes_prompt.txt"),
+            NOTES_PROMPT,
             &context,
             files,
             MAX_EXCERPT_BYTES_PER_FILE,
@@ -670,22 +683,17 @@ fn notes_of(entry: RawEntry) -> Vec<Note> {
         .collect()
 }
 
-/// `pinned` first, in their order, then the rest; a pinned reason wins
-/// unless empty.
-fn with_pinned_first(entries: Vec<Entry>, pinned: &[Entry]) -> Vec<Entry> {
+// Author labels control the order, never replace explanations of the code.
+fn with_pinned_first(entries: Vec<Entry>, pinned: &[String]) -> Vec<Entry> {
     let mut ordered: Vec<Entry> = pinned
         .iter()
         .map(|pin| {
-            let from_model = entries.iter().find(|entry| entry.path == pin.path);
+            let from_model = entries.iter().find(|entry| &entry.path == pin);
             Entry {
-                path: pin.path.clone(),
-                reason: if pin.reason.is_empty() {
-                    from_model
-                        .map(|entry| entry.reason.clone())
-                        .unwrap_or_default()
-                } else {
-                    pin.reason.clone()
-                },
+                path: pin.clone(),
+                reason: from_model
+                    .map(|entry| entry.reason.clone())
+                    .unwrap_or_default(),
                 notes: from_model
                     .map(|entry| entry.notes.clone())
                     .unwrap_or_default(),
@@ -695,21 +703,16 @@ fn with_pinned_first(entries: Vec<Entry>, pinned: &[Entry]) -> Vec<Entry> {
     ordered.extend(
         entries
             .into_iter()
-            .filter(|entry| !pinned.iter().any(|pin| pin.path == entry.path)),
+            .filter(|entry| !pinned.contains(&entry.path)),
     );
     ordered
 }
 
-/// Everything from here down is the fork's reading of a "review order"
-/// in a merge request description, ported as is.
-fn order_from_description(description: &str, known: &[String]) -> Vec<Entry> {
+fn order_from_description(description: &str, known: &[String]) -> Vec<String> {
     let Some(section) = order_section(description) else {
         return Vec::new();
     };
-    // Each backtick token that names a file starts an entry; the text up to
-    // the next such token is the author's reason for it.
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut reason = String::new();
+    let mut paths = Vec::new();
     let mut rest = section;
     while let Some(start) = rest.find('`') {
         let after = &rest[start + 1..];
@@ -717,32 +720,14 @@ fn order_from_description(description: &str, known: &[String]) -> Vec<Entry> {
             break;
         };
         let token = &after[..end];
-        let between = &rest[..start];
-        match resolve_path(token, known) {
-            Some(path) if !entries.iter().any(|entry| entry.path == path) => {
-                if let Some(last) = entries.last_mut() {
-                    reason.push_str(between);
-                    last.reason = clean_reason(&reason);
-                }
-                reason.clear();
-                entries.push(Entry {
-                    path,
-                    reason: String::new(),
-                    notes: Vec::new(),
-                });
-            }
-            _ => {
-                reason.push_str(between);
-                reason.push_str(token);
-            }
+        if let Some(path) = resolve_path(token, known)
+            && !paths.contains(&path)
+        {
+            paths.push(path);
         }
         rest = &after[end + 1..];
     }
-    if let Some(last) = entries.last_mut() {
-        reason.push_str(rest);
-        last.reason = clean_reason(&reason);
-    }
-    entries
+    paths
 }
 
 fn order_section(description: &str) -> Option<&str> {
@@ -815,21 +800,6 @@ fn resolve_path(token: &str, known: &[String]) -> Option<String> {
     }
 }
 
-fn clean_reason(text: &str) -> String {
-    let joined = text.replace('→', " ").replace("->", " ");
-    let joined = joined.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cleaned = joined
-        .trim_matches(|c: char| c.is_whitespace() || "(),.:;-–".contains(c))
-        .to_string();
-    const MAX_CHARS: usize = 100;
-    if cleaned.chars().count() > MAX_CHARS {
-        let cut: String = cleaned.chars().take(MAX_CHARS).collect();
-        format!("{}…", cut.trim_end())
-    } else {
-        cleaned
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,35 +858,35 @@ mod tests {
     }
 
     #[test]
-    fn the_description_order_pins_files_first() {
+    fn description_labels_never_replace_generated_explanations() {
         let known = vec![
             "docs/a.md".to_string(),
             "src/b.rs".to_string(),
             "src/c.rs".to_string(),
         ];
         let pinned = order_from_description(
-            "**Review order:** `src/b.rs` (the change) → `a.md`.",
+            "**Review order:** `src/b.rs` (`read_state`) → `a.md` \
+             (when a run reads again) → `ada/graph.py` (metadata on each call) → `src/b.rs`.",
             &known,
         );
-        assert_eq!(
-            pinned.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
-            vec!["src/b.rs", "docs/a.md"]
-        );
-        assert_eq!(pinned[0].reason, "the change");
+        assert_eq!(pinned, ["src/b.rs", "docs/a.md"]);
         let model = vec![
             Entry {
                 path: "src/c.rs".into(),
-                reason: "c".into(),
+                reason: "Checks that missing decisions return no state.".into(),
                 notes: Vec::new(),
             },
             Entry {
                 path: "src/b.rs".into(),
-                reason: "b".into(),
-                notes: Vec::new(),
+                reason: "Reads the decision stage before starting an agent run.".into(),
+                notes: vec![Note {
+                    line: 12,
+                    text: "Skips the database read when no decision is selected.".into(),
+                }],
             },
             Entry {
                 path: "docs/a.md".into(),
-                reason: "a".into(),
+                reason: "Explains when an agent run must refresh its decision state.".into(),
                 notes: Vec::new(),
             },
         ];
@@ -925,6 +895,31 @@ mod tests {
             ordered.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
             vec!["src/b.rs", "docs/a.md", "src/c.rs"]
         );
-        assert_eq!(ordered[1].reason, "a");
+        assert_eq!(
+            ordered[0].reason,
+            "Reads the decision stage before starting an agent run."
+        );
+        assert_eq!(ordered[0].notes[0].line, 12);
+        assert_eq!(
+            ordered[1].reason,
+            "Explains when an agent run must refresh its decision state."
+        );
+    }
+
+    #[test]
+    fn a_pinned_file_missing_from_the_reply_has_no_fabricated_explanation() {
+        let pinned =
+            order_from_description("**Review order:** `a.rs` (`read_state`).", &["a.rs".into()]);
+        let ordered = with_pinned_first(Vec::new(), &pinned);
+        assert_eq!(ordered[0].path, "a.rs");
+        assert!(ordered[0].reason.is_empty());
+    }
+
+    #[test]
+    fn old_guides_are_not_loaded_from_the_unversioned_cache() {
+        let repo = Path::new("/clone");
+        let old_hash = format!("{:x}", Sha1::digest(b"/clone\norigin/main\nabc123"));
+        let old_file = cache_dir().unwrap().join(format!("order-{old_hash}.json"));
+        assert_ne!(cache_file(repo, "origin/main", "abc123").unwrap(), old_file);
     }
 }
