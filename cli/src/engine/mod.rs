@@ -426,12 +426,19 @@ fn post(handoff: &Handoff, host: &dyn Host, drafts: &[placement::Draft]) -> Resu
             .hint("Push the branch, then open the review again from the CLI.")
     })?;
     let repo = &handoff.merge_request.repo;
+    // Removed lines count in the old text the editor showed, which it took
+    // from the review's base; without one, from the change's own base.
+    let editor_base = drafts
+        .iter()
+        .any(|draft| draft.old_side)
+        .then(|| crate::launch::resolved_base(&handoff.merge_request, "HEAD").ok())
+        .flatten();
     let mut files = std::collections::HashMap::new();
     let mut posted = Posted::default();
     for draft in drafts {
         if !files.contains_key(&draft.path) {
-            let file =
-                placement::load(repo, &refs, &draft.path).map_err(|error| format!("{error:#}"));
+            let file = placement::load(repo, &refs, &draft.path, editor_base.as_deref())
+                .map_err(|error| format!("{error:#}"));
             files.insert(draft.path.clone(), file);
         }
         let placed = match &files[&draft.path] {
@@ -440,7 +447,7 @@ fn post(handoff: &Handoff, host: &dyn Host, drafts: &[placement::Draft]) -> Resu
         };
         let result = placed.and_then(|position| {
             host.post_draft(draft, &refs, position)
-                .map_err(|error| format!("{}:{}: {error:#}", draft.path, draft.line))
+                .map_err(|error| format!("{}: {error:#}", draft.place()))
         });
         match result {
             Ok((thread_id, note_id)) => posted.posted.push(PostedDraft {

@@ -152,6 +152,19 @@ line on disk is mapped onto `head_sha`, then looked up in the
 gets a right-side line. A draft that cannot be placed, or that the host
 refuses, is in `failed` with the reason; the rest still post.
 
+A draft on lines the change removed names them as `old_start_line` and
+`old_line`, in place of `start_line` and `line`:
+
+```json
+{"id": "d2", "path": "a.rs", "old_start_line": 7, "old_line": 8, "body": "…"}
+```
+
+These lines count in the old text the editor showed, which it took from
+`review_base_sha`. They are mapped onto `base_sha` and go to the old side:
+GitLab gets `old_line`, GitHub a left-side line. The fields have names of
+their own so that a CLI from before them refuses the draft; it would read a
+flag beside `line` as a line of the new file.
+
 `ask` builds the prompt from the CLI's own prompt files and returns the
 model's text:
 

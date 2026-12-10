@@ -1,0 +1,502 @@
+From ee588c5dc1665db287e4a26ffab31a917c1d1318 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:41:28 +0000
+Subject: [PATCH] git_ui: Post a review comment written on a removed line
+
+The Post button counted a comment written on a removed line, then left
+it out of the post: such a line is drawn from the old text, which is no
+file of the diff. With no other comment to post, the button did nothing
+and said nothing.
+
+Such a comment is now a draft on the old side of its file. It goes to
+`changewalk post` as `old_start_line` and `old_line`, and the CLI places
+it on the old side of the host's diff. A click that posts nothing says
+why, and the log records a post and its failure.
+
+The comment also names the file its lines were removed from, so the
+comment list and the summary show it, and a re-sort keeps it. The Add
+comment button takes the comment from its own box, whichever has focus.
+---
+ crates/editor/src/git.rs              |  24 +++-
+ crates/git_ui/src/diff_multibuffer.rs |  58 ++++++--
+ crates/git_ui/src/project_diff.rs     | 198 ++++++++++++++++++++++++++
+ crates/git_ui/src/review_host.rs      |  62 ++++++--
+ 4 files changed, 306 insertions(+), 36 deletions(-)
+
+diff --git a/crates/editor/src/git.rs b/crates/editor/src/git.rs
+index 73bbfe8c96..d737e9d45a 100644
+--- a/crates/editor/src/git.rs
++++ b/crates/editor/src/git.rs
+@@ -741,14 +741,20 @@ impl Editor {
+             buffer_snapshot.anchor_after(start_point)..buffer_snapshot.anchor_before(line_end);
+ 
+         // Compute the hunk key for this display row
++        let hunk_start_anchor = buffer_snapshot.anchor_before(start_point);
+         let file_path = file_path
+             .or_else(|| {
+                 buffer_snapshot
+                     .file_at(start_point)
+                     .map(|file: &Arc<dyn language::File>| file.path().clone())
+             })
++            // Removed lines are drawn from the old text, which has no file:
++            // they belong to the file they were removed from.
++            .or_else(|| {
++                let (_, buffer) = buffer_snapshot.anchor_to_buffer_anchor(hunk_start_anchor)?;
++                Some(buffer.file()?.path().clone())
++            })
+             .unwrap_or_else(|| Arc::from(util::rel_path::RelPath::empty()));
+-        let hunk_start_anchor = buffer_snapshot.anchor_before(start_point);
+         let new_hunk_key = DiffHunkKey {
+             file_path,
+             hunk_start_anchor,
+@@ -3381,11 +3387,17 @@ impl Editor {
+                                     .icon_color(ui::Color::Muted)
+                                     .icon_size(action_icon_size)
+                                     .tooltip(Tooltip::text("Add comment"))
+-                                    .on_click(|_, window, cx| {
+-                                        window.dispatch_action(
+-                                            Box::new(crate::actions::SubmitDiffReviewComment),
+-                                            cx,
+-                                        );
++                                    .on_click({
++                                        let prompt_focus = prompt_editor.focus_handle(cx);
++                                        move |_, window, cx| {
++                                            // The comment is taken from the box that has
++                                            // focus, which a click elsewhere takes away.
++                                            window.focus(&prompt_focus, cx);
++                                            window.dispatch_action(
++                                                Box::new(crate::actions::SubmitDiffReviewComment),
++                                                cx,
++                                            );
++                                        }
+                                     }),
+                             ),
+                     ),
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+index d4876c8e93..a58856056f 100644
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -3027,11 +3027,18 @@ impl DiffMultibuffer {
+             return;
+         };
+         let (iid, web_url) = (header.iid, header.web_url.clone());
+-        let comments = self.gitlab_comments(cx);
++        let comments = self.review_drafts(cx);
++        // The button counts every comment, so a click that posts none says why.
++        let total = self.unposted_review_comment_count(cx);
++        let unplaced = (total > comments.len()).then(|| unplaced_drafts(total - comments.len()));
+         if comments.is_empty() {
++            match unplaced {
++                Some(reason) => self.fail_post_review(reason.into(), cx),
++                None => self.show_workspace_error("There are no comments to post.".into(), cx),
++            }
+             return;
+         }
+-        let total = comments.len();
++        log::info!("posting {} review comments to {web_url}", comments.len());
+ 
+         self.posting_review = true;
+         cx.notify();
+@@ -3057,10 +3064,12 @@ impl DiffMultibuffer {
+                                     );
+                                 }
+                             });
+-                        match outcome.error {
++                        let error = outcome.error.map(|error| format!("{error:#}"));
++                        let problems: Vec<String> = error.into_iter().chain(unplaced).collect();
++                        match (!problems.is_empty()).then(|| problems.join("; ")) {
+                             Some(error) => this.fail_post_review(
+                                 format!(
+-                                    "{} of {total} comments posted. {error:#}",
++                                    "{} of {total} comments posted. {error}",
+                                     outcome.posted.len()
+                                 )
+                                 .into(),
+@@ -3339,15 +3348,22 @@ impl DiffMultibuffer {
+         });
+     }
+ 
+-    /// The stored review comments, each resolved to its file and the last
+-    /// line of its range in the new version of the file.
+-    fn gitlab_comments(&self, cx: &App) -> Vec<GitLabComment> {
++    /// The review comments not on the change yet, each resolved to its file
++    /// and the lines of its range. Removed lines are drawn from the old text
++    /// of their file, so a comment on them is on the old side, and its lines
++    /// count in the old file. A comment that no line of the diff holds any
++    /// more is left out.
++    pub(crate) fn review_drafts(&self, cx: &App) -> Vec<GitLabComment> {
+         let snapshot = self.multibuffer.read(cx).snapshot(cx);
+-        let paths_by_buffer: HashMap<BufferId, &RepoPath> = self
+-            .buffer_subscriptions
+-            .iter()
+-            .map(|(path, subscription)| (subscription.display_buffer.read(cx).remote_id(), path))
+-            .collect();
++        // Each file's buffer and the old text beside it, as (path, old side).
++        let mut files_by_buffer: HashMap<BufferId, (&RepoPath, bool)> = HashMap::default();
++        for (path, subscription) in &self.buffer_subscriptions {
++            let buffer_id = subscription.display_buffer.read(cx).remote_id();
++            files_by_buffer.insert(buffer_id, (path, false));
++            if let Some(diff) = snapshot.diff_for_buffer_id(buffer_id) {
++                files_by_buffer.insert(diff.base_text().remote_id(), (path, true));
++            }
++        }
+         self.editor
+             .read(cx)
+             .rhs_editor()
+@@ -3363,10 +3379,11 @@ impl DiffMultibuffer {
+                     end.row -= 1;
+                 }
+                 let (buffer, end_point) = snapshot.point_to_buffer_point(end)?;
+-                let path = paths_by_buffer.get(&buffer.remote_id())?;
+                 let buffer_id = buffer.remote_id();
+-                // The range starts in the same file unless it straddles two
+-                // excerpts, in which case only its last line is used.
++                let &(path, old_side) = files_by_buffer.get(&buffer_id)?;
++                // The range starts on the same side of the same file. When
++                // it straddles two files, or runs from removed lines onto
++                // kept ones, only its last line is used.
+                 let start_row = snapshot
+                     .point_to_buffer_point(start)
+                     .filter(|(start_buffer, _)| start_buffer.remote_id() == buffer_id)
+@@ -3374,6 +3391,7 @@ impl DiffMultibuffer {
+                 Some(GitLabComment {
+                     id: comment.id,
+                     path: path.as_unix_str().to_string(),
++                    old_side,
+                     start_line: start_row.min(end_point.row) + 1,
+                     line: end_point.row + 1,
+                     body: comment.text,
+@@ -3385,6 +3403,7 @@ impl DiffMultibuffer {
+     fn fail_post_review(&mut self, message: SharedString, cx: &mut Context<Self>) {
+         self._post_review_task.take();
+         self.posting_review = false;
++        log::error!("could not post the review: {message}");
+         self.show_workspace_error(
+             format!("Failed to post the review to GitLab: {message}"),
+             cx,
+@@ -4433,6 +4452,15 @@ fn anchor_range_for_rows(
+     Some(start..end)
+ }
+ 
++/// Why comments that no line of the diff holds any more were not posted.
++fn unplaced_drafts(count: usize) -> String {
++    let comments = match count {
++        1 => "one comment is".to_string(),
++        _ => format!("{count} comments are"),
++    };
++    format!("{comments} not on a line of the diff any more; delete and write again")
++}
++
+ /// The row of the new version of the file that the old row `old_row` maps
+ /// to: the same line when the change kept it, or the first row of the hunk
+ /// that removed it.
+diff --git a/crates/git_ui/src/project_diff.rs b/crates/git_ui/src/project_diff.rs
+index 9142af42be..17cf690938 100644
+--- a/crates/git_ui/src/project_diff.rs
++++ b/crates/git_ui/src/project_diff.rs
+@@ -2886,6 +2886,204 @@ mod tests {
+         assert_eq!(thread_lines(cx), placed);
+     }
+ 
++    /// `a.rs` in a project diff, drawn as these rows: two lines added at
++    /// the top, then `one`, then the old lines `two`, `removed` and `also
++    /// removed` (lines 2 to 4 of the old file) above the one line that
++    /// replaced them, `two, reworded` (line 4 of the new file).
++    async fn diff_with_removed_lines(
++        cx: &mut TestAppContext,
++    ) -> (Entity<ProjectDiff>, &mut VisualTestContext) {
++        init_test(cx);
++
++        let fs = FakeFs::new(cx.executor());
++        fs.insert_tree(
++            path!("/project"),
++            json!({
++                ".git": {},
++                "a.rs": "added\nadded too\none\ntwo, reworded\nthree\nfour\nfive\nsix\nseven\neight\nnine\n",
++            }),
++        )
++        .await;
++        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
++        let (multi_workspace, cx) =
++            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
++        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
++        let diff = cx.new_window_entity(|window, cx| {
++            ProjectDiff::new(project.clone(), workspace, window, cx)
++        });
++        cx.run_until_parked();
++
++        fs.set_head_and_index_for_repo(
++            path!("/project/.git").as_ref(),
++            &[(
++                "a.rs",
++                "one\ntwo\nremoved\nalso removed\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"
++                    .into(),
++            )],
++        );
++        cx.run_until_parked();
++        (diff, cx)
++    }
++
++    /// The row of the diff that shows `line`.
++    fn row_showing(snapshot: &multi_buffer::MultiBufferSnapshot, line: &str) -> u32 {
++        snapshot
++            .text()
++            .lines()
++            .position(|text| text == line)
++            .expect("the diff shows the line") as u32
++    }
++
++    /// A comment written on a removed line was counted by the Post button
++    /// and then left out of the post, since that line is in no file's new
++    /// text; the button did nothing. It is a comment on the old file.
++    #[gpui::test]
++    async fn test_a_draft_on_a_removed_line_is_on_the_old_side(cx: &mut TestAppContext) {
++        use crate::review_host::GitLabComment;
++        use crate::review_order::{ReviewOrder, ReviewOrderEntry};
++        use git::repository::repo_path;
++        use language::Point;
++
++        let (diff, cx) = diff_with_removed_lines(cx).await;
++        let editor = diff.read_with(cx, |diff, cx| diff.editor(cx).read(cx).rhs_editor().clone());
++
++        // Write the comment as the gutter button does.
++        editor.update_in(cx, |editor, window, cx| {
++            let snapshot = editor.buffer().read(cx).snapshot(cx);
++            let row = row_showing(&snapshot, "removed");
++            let display_row = editor
++                .snapshot(window, cx)
++                .display_snapshot
++                .point_to_display_point(Point::new(row, 0), editor::Bias::Left)
++                .row();
++            editor.show_diff_review_overlay(display_row..display_row, window, cx);
++            let prompt = editor
++                .diff_review_prompt_editor()
++                .expect("the comment box is open")
++                .clone();
++            prompt.update(cx, |prompt, cx| {
++                prompt.set_text("Why is this gone?", window, cx)
++            });
++            editor.submit_diff_review_comment(window, cx);
++        });
++
++        diff.read_with(cx, |diff, cx| {
++            let diff = diff.diff.read(cx);
++            assert_eq!(diff.unposted_review_comment_count(cx), 1);
++            assert_eq!(
++                diff.review_drafts(cx),
++                vec![GitLabComment {
++                    id: 0,
++                    path: "a.rs".into(),
++                    old_side: true,
++                    start_line: 3,
++                    line: 3,
++                    body: "Why is this gone?".into(),
++                }],
++            );
++        });
++        // The old text has no file of its own; the comment still names one.
++        let files: Vec<String> = editor.read_with(cx, |editor, _| {
++            editor
++                .review_comments()
++                .iter()
++                .map(|comment| comment.file_path.as_unix_str().to_string())
++                .collect()
++        });
++        assert_eq!(files, ["a.rs"]);
++
++        // A re-sort puts each comment back by its file and row. This one
++        // has no row of the new file, so it goes under the line below the
++        // removed ones, which a comment with no file could not.
++        let order = ReviewOrder::new([ReviewOrderEntry {
++            path: repo_path("a.rs"),
++            reason: "Read this first.".into(),
++            notes: Vec::new(),
++        }]);
++        diff.update_in(cx, |diff, window, cx| {
++            diff.set_review_order(Some(Arc::new(order)), window, cx)
++        });
++        cx.run_until_parked();
++        let drafts: Vec<(bool, u32, u32)> = diff.read_with(cx, |diff, cx| {
++            diff.diff
++                .read(cx)
++                .review_drafts(cx)
++                .into_iter()
++                .map(|draft| (draft.old_side, draft.start_line, draft.line))
++                .collect()
++        });
++        assert_eq!(drafts, [(false, 4, 4)]);
++    }
++
++    #[gpui::test]
++    async fn test_review_drafts_keep_their_side_and_lines(cx: &mut TestAppContext) {
++        use language::Point;
++
++        let (diff, cx) = diff_with_removed_lines(cx).await;
++        let editor = diff.read_with(cx, |diff, cx| diff.editor(cx).read(cx).rhs_editor().clone());
++
++        editor.update_in(cx, |editor, window, cx| {
++            let snapshot = editor.buffer().read(cx).snapshot(cx);
++            let row = |line: &str| row_showing(&snapshot, line);
++            // From the start of one line to the end of another, as the
++            // comment box anchors a range.
++            let lines = |first: &str, last: &str| {
++                let end = Point::new(row(last), last.len() as u32);
++                snapshot.anchor_after(Point::new(row(first), 0))..snapshot.anchor_before(end)
++            };
++            // The first row under removed lines: an anchor that leans left
++            // here is drawn among them, but is on the line below.
++            let under = row("two, reworded");
++            let leaning = |end_row: u32| {
++                snapshot.anchor_before(Point::new(under, 0))
++                    ..snapshot.anchor_before(Point::new(end_row, 0))
++            };
++            for (range, body) in [
++                (lines("two", "also removed"), "all removed"),
++                (lines("one", "two"), "kept, then removed"),
++                (lines("removed", "two, reworded"), "removed, then added"),
++                (lines("two, reworded", "three"), "added, then kept"),
++                (leaning(under + 1), "under the removed lines"),
++                (leaning(under), "a point under the removed lines"),
++                (leaning(under + 2), "two lines under the removed lines"),
++            ] {
++                editor.add_review_comment_at(
++                    Arc::from(rel_path("a.rs")),
++                    range,
++                    body.into(),
++                    None,
++                    None,
++                    window,
++                    cx,
++                );
++            }
++        });
++
++        let drafts: Vec<(String, bool, u32, u32)> = diff.read_with(cx, |diff, cx| {
++            let diff = diff.diff.read(cx);
++            assert_eq!(diff.unposted_review_comment_count(cx), 7);
++            diff.review_drafts(cx)
++                .into_iter()
++                .map(|draft| (draft.body, draft.old_side, draft.start_line, draft.line))
++                .collect()
++        });
++        let draft =
++            |body: &str, old_side, start_line, line| (body.to_string(), old_side, start_line, line);
++        assert_eq!(
++            drafts,
++            [
++                draft("all removed", true, 2, 4),
++                // A range that changes side keeps only its last line.
++                draft("kept, then removed", true, 2, 2),
++                draft("removed, then added", false, 4, 4),
++                draft("added, then kept", false, 4, 5),
++                draft("under the removed lines", false, 4, 4),
++                draft("a point under the removed lines", false, 4, 4),
++                draft("two lines under the removed lines", false, 4, 5),
++            ],
++        );
++    }
++
+     #[gpui::test]
+     async fn test_review_order_sorts_listed_files_first(cx: &mut TestAppContext) {
+         use crate::review_order::{ReviewNote, ReviewOrder, ReviewOrderEntry};
+diff --git a/crates/git_ui/src/review_host.rs b/crates/git_ui/src/review_host.rs
+index 6704ece22a..a4c5a8ddbd 100644
+--- a/crates/git_ui/src/review_host.rs
++++ b/crates/git_ui/src/review_host.rs
+@@ -14,20 +14,43 @@ use util::command::{Stdio, new_command};
+ /// The hand-off schemas this build reads.
+ const KNOWN_SCHEMAS: &[u64] = &[1];
+ 
+-/// A review comment resolved to a path and a line in the new version of a file.
++/// A review comment resolved to a path and lines of its file.
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct GitLabComment {
+     /// The editor's id for the comment, so it can be removed once posted.
+     pub id: usize,
+     /// The path relative to the repository root, with forward slashes.
+     pub path: String,
+-    /// One-based first line of the range in the new version of the file.
++    /// The comment is on lines the change removed, so `start_line` and
++    /// `line` count in the old version of the file, not the new one.
++    pub old_side: bool,
++    /// One-based first line of the range.
+     pub start_line: u32,
+-    /// One-based last line of the range in the new version of the file.
++    /// One-based last line of the range.
+     pub line: u32,
+     pub body: String,
+ }
+ 
++impl GitLabComment {
++    /// The draft as `changewalk post` reads it. Removed lines go in fields
++    /// of their own: a CLI that knows only new lines then refuses the draft,
++    /// where it would put a flagged one on the wrong line.
++    fn draft(&self) -> Value {
++        let (start_line, line) = if self.old_side {
++            ("old_start_line", "old_line")
++        } else {
++            ("start_line", "line")
++        };
++        json!({
++            "id": self.id.to_string(),
++            "path": self.path,
++            start_line: self.start_line,
++            line: self.line,
++            "body": self.body,
++        })
++    }
++}
++
+ /// The commits a merge request's diff is between.
+ #[derive(Clone, Debug, Deserialize, PartialEq)]
+ pub struct DiffRefs {
+@@ -441,18 +464,7 @@ impl Engine {
+     /// Places each comment on the change's own diff and posts it. Every
+     /// comment is attempted; the ones the host refuses stay in the editor.
+     pub async fn post(self, comments: Vec<GitLabComment>) -> Result<PostOutcome> {
+-        let drafts: Vec<Value> = comments
+-            .iter()
+-            .map(|comment| {
+-                json!({
+-                    "id": comment.id.to_string(),
+-                    "path": comment.path,
+-                    "start_line": comment.start_line,
+-                    "line": comment.line,
+-                    "body": comment.body,
+-                })
+-            })
+-            .collect();
++        let drafts: Vec<Value> = comments.iter().map(GitLabComment::draft).collect();
+         posted_from(self.run(&["post"], json!({ "drafts": drafts })).await?)
+     }
+ 
+@@ -830,6 +842,26 @@ mod tests {
+         assert_eq!(error.to_string(), "no GitLab token. Run `glab auth login`");
+     }
+ 
++    #[test]
++    fn a_draft_on_removed_lines_is_written_in_old_line_fields() {
++        let comment = |old_side| GitLabComment {
++            id: 3,
++            path: "a.rs".into(),
++            old_side,
++            start_line: 7,
++            line: 8,
++            body: "Why?".into(),
++        };
++        assert_eq!(
++            comment(false).draft(),
++            json!({"id": "3", "path": "a.rs", "start_line": 7, "line": 8, "body": "Why?"})
++        );
++        assert_eq!(
++            comment(true).draft(),
++            json!({"id": "3", "path": "a.rs", "old_start_line": 7, "old_line": 8, "body": "Why?"})
++        );
++    }
++
+     #[test]
+     fn upload_links_are_told_from_other_links() {
+         let secret = "d2e7a29c38a866c962c5cab82b22f0c9";
+-- 
+2.54.0 (Apple Git-157)
+
