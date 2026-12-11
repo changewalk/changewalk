@@ -1,8 +1,8 @@
 // The hand-off the CLI writes before it launches the editor: the change in
 // GitLab's shape (see the Rust `MergeRequest` in `cli/src/forge.rs`), the
-// hand-off's `schema`, the `cli` to call back, and a `review` with the
-// model's reading order and notes, null when the CLI has none. See
-// docs/design/engine.md. Only the fields the extension reads are declared.
+// hand-off's `schema`, and the `cli` to call back. See docs/design/engine.md.
+// Only the fields the extension reads are declared. The reading order is not
+// in it: the extension makes that itself (guide.ts).
 
 import { promises as fs } from "fs";
 
@@ -34,15 +34,9 @@ export interface DiffRefs {
   start_sha: string;
 }
 
-/** The reading order and summary. All optional: the renderer degrades to a
- *  plain diff when a part is absent. */
-export interface ReviewPayload {
-  order?: OrderedFile[];
-  summary?: string;
-}
-
-/** The hand-off schemas this extension reads. */
-export const KNOWN_SCHEMAS = [1];
+/** The hand-off schemas this extension reads. Schema 1 also carried a
+ *  `review` the CLI made; it is not read. */
+export const KNOWN_SCHEMAS = [1, 2];
 
 export interface Handoff {
   /** The hand-off's version; see `checkSchema`. */
@@ -71,7 +65,22 @@ export interface Handoff {
   user_has_approved?: boolean;
   /** Present on a single change; the commits the diff is between. */
   diff_refs?: DiffRefs | null;
-  review?: ReviewPayload | null;
+}
+
+/** A hand-off for a branch opened in the editor itself, with no CLI: a
+ *  local branch, which is on no host. */
+export function localHandoff(repo: string, branch: string, base: string): Handoff {
+  return {
+    schema: KNOWN_SCHEMAS[KNOWN_SCHEMAS.length - 1],
+    iid: 0,
+    title: branch,
+    source_branch: branch,
+    target_branch: base,
+    web_url: "",
+    forge: "gitlab",
+    repo,
+    local: true,
+  };
 }
 
 /** `!1628` on GitLab, `#1628` on GitHub, as each host writes a number.

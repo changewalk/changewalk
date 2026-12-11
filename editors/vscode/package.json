@@ -36,6 +36,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "changewalk.reviewBranch",
+        "title": "changewalk: Review this branch"
+      },
+      {
         "command": "changewalk.openReviewFromFile",
         "title": "changewalk: Open a review from a hand-off file"
       },
@@ -80,6 +84,16 @@
         "icon": "$(trash)"
       }
     ],
+    "configuration": {
+      "title": "changewalk",
+      "properties": {
+        "changewalk.readingOrder": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask the model for a reading order and notes when a review opens."
+        }
+      }
+    },
     "menus": {
       "comments/commentThread/context": [
         {
@@ -126,13 +140,14 @@
     }
   },
   "scripts": {
-    "build": "node esbuild.js",
-    "watch": "node esbuild.js --watch",
+    "build:guide": "node build-guide.js",
+    "build": "node build-guide.js && node esbuild.js",
+    "watch": "node build-guide.js && node esbuild.js --watch",
     "typecheck": "tsc --noEmit",
-    "pretest": "tsc -p tsconfig.test.json",
+    "pretest": "node build-guide.js && tsc -p tsconfig.test.json",
     "test": "node --test out-test/test/*.test.js",
-    "test:integration": "node esbuild.js && tsc -p tsconfig.test.json && node out-test/test/runTest.js",
-    "vscode:prepublish": "node esbuild.js --production",
+    "test:integration": "npm run build && tsc -p tsconfig.test.json && node out-test/test/runTest.js",
+    "vscode:prepublish": "node build-guide.js && node esbuild.js --production",
     "prepackage": "node -e \"require('fs').copyFileSync('../../LICENSE', 'LICENSE')\"",
     "package": "vsce package --no-dependencies"
   },

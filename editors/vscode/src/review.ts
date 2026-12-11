@@ -5,7 +5,7 @@
 import { execFile } from "child_process";
 import * as nodePath from "path";
 import { promisify } from "util";
-import { Handoff } from "./handoff";
+import { OrderedFile } from "./handoff";
 
 const run = promisify(execFile);
 
@@ -60,10 +60,9 @@ export function fallbackBase(targetBranch: string): string {
   return `origin/${targetBranch}`;
 }
 
-/** Puts the files the CLI's reading order names first, in that order, then
- *  any the order did not mention, in git's order. Absent order: git's order. */
-export function order(files: string[], handoff: Handoff): string[] {
-  const reading = handoff.review?.order;
+/** Puts the files the reading order names first, in that order, then any the
+ *  order did not mention, in git's order. Absent order: git's order. */
+export function order(files: string[], reading: OrderedFile[] | undefined): string[] {
   if (!reading || reading.length === 0) {
     return files;
   }
@@ -100,5 +99,27 @@ export async function resolveBase(repo: string, base: string): Promise<string> {
     return mergeBase.stdout.trim();
   }
   const { stdout } = await run("git", ["rev-parse", base], { cwd: repo });
+  return stdout.trim();
+}
+
+/** What a branch opened with no CLI is diffed against: the branch the
+ *  origin's HEAD names, else the first usual name git knows. */
+export async function defaultBase(repo: string): Promise<string> {
+  const git = (args: string[]) => run("git", args, { cwd: repo }).then((out) => out.stdout.trim());
+  const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => "");
+  if (head) {
+    return head;
+  }
+  for (const candidate of ["origin/main", "origin/master", "main", "master"]) {
+    if (await git(["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]).catch(() => "")) {
+      return candidate;
+    }
+  }
+  throw new Error("could not tell which branch to diff against; none of origin/HEAD, main or master is known to git");
+}
+
+/** The branch checked out in `repo`; `HEAD` when it is on no branch. */
+export async function currentBranch(repo: string): Promise<string> {
+  const { stdout } = await run("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo });
   return stdout.trim();
 }

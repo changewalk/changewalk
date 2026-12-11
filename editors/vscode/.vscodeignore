@@ -6,6 +6,7 @@ node_modules/**
 images/**
 !images/icon.png
 esbuild.js
+build-guide.js
 tsconfig.json
 tsconfig.test.json
 package-lock.json

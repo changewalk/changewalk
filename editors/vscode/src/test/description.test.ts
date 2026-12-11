@@ -16,7 +16,6 @@ const handoff: Handoff = {
   target_branch: "main",
   web_url: "https://gitlab.example/g/p/-/merge_requests/42",
   forge: "gitlab",
-  review: { summary: "It does the thing." },
 };
 
 function model(over: Partial<DescriptionModel> = {}): DescriptionModel {
@@ -49,12 +48,11 @@ test("renderMarkdown links only http(s), and escapes the rest", () => {
   assert.match(renderMarkdown("<script>", () => undefined), /&lt;script&gt;/);
 });
 
-test("the description shows the reading order, summary, and standing", () => {
+test("the description shows the reading order and standing", () => {
   const html = descriptionHtml(model({ approvedBy: ["Ada"], reviewer: "approved" }));
   assert.match(html, /Reading order/);
   assert.match(html, /1\. src\/a\.ts/);
   assert.match(html, /1 note/);
-  assert.match(html, /It does the thing\./);
   assert.match(html, /You approved/);
   assert.match(html, /Approved by Ada/);
 });

@@ -1,6 +1,6 @@
 // The description panel as HTML: the change's header, approvals, related
-// issues, the reading order, the description with its pictures, summary, and
-// the threads on the change itself. Pure, so it can be tested without VS Code.
+// issues, the reading order, the description with its pictures, and the
+// threads on the change itself. Pure, so it can be tested without VS Code.
 
 import { Handoff, OrderedFile, changeNumber } from "./handoff";
 import { RelatedIssue, RemoteThread, ReviewerState } from "./engine";
@@ -45,7 +45,6 @@ export function descriptionHtml(model: DescriptionModel): string {
   ${counts}
   ${standing(model)}
   ${lastReviewed(model)}
-  ${handoff.review?.summary ? `<section class="summary"><h2>Summary</h2><p>${escapeHtml(handoff.review.summary)}</p></section>` : ""}
   ${readingOrder(model.reading)}
   ${relatedIssues(model.related)}
   <section><h2>Description</h2>${
@@ -196,7 +195,6 @@ const STYLE = `
   .body img { max-width: 100%; }
   .error { color: var(--vscode-errorForeground); }
   a { color: var(--vscode-textLink-foreground); }
-  .summary { border-left: 2px solid var(--vscode-focusBorder); padding-left: .75rem; }
   ol.order { padding-left: 1.25rem; }
   ol.order li { margin-bottom: .25rem; }
   .thread { border-left: 2px solid var(--vscode-focusBorder); padding: .25rem 0 .25rem .75rem; margin-bottom: 1rem; }

@@ -12,10 +12,39 @@ function git(cwd: string, args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
 }
 
+/** The reading order and note the fake `claude` gives; the suite expects
+ *  them. Git lists `added.txt` first, so this order is the model's. */
+const FAKE_ORDER = `[{"path": "base.txt", "reason": "Changes the base line."}, {"path": "added.txt", "reason": "Adds a file."}]`;
+const FAKE_NOTES = `[{"path": "base.txt", "notes": [{"line": 1, "note": "The base line changes here."}]}]`;
+
+/** A `claude` that answers as Claude Code writes `stream-json`, so the
+ *  editor makes a reading order and no model is asked. Returns its directory. */
+function makeFakeClaude(dir: string): string {
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  const line = (text: string) =>
+    `echo '${JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } })}'`;
+  const end = `echo '${JSON.stringify({ type: "result", is_error: false, result: "", stop_reason: "end_turn" })}'`;
+  const script = [
+    "#!/bin/sh",
+    "prompt=$(cat)",
+    `if printf '%s' "$prompt" | grep -q 'read a diff in the best order'; then`,
+    line(FAKE_ORDER),
+    "else",
+    line(FAKE_NOTES),
+    "fi",
+    end,
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(bin, "claude"), script, { mode: 0o755 });
+  return bin;
+}
+
 /** A clone with an `origin`, a base commit on `main`, and a `feature`
- *  branch (checked out) that adds and changes a file. Returns the clone and
- *  the hand-off file the CLI shape would write. */
-function makeFixture(): { repo: string; handoff: string } {
+ *  branch (checked out) that adds and changes a file. Returns the clone,
+ *  the hand-off file the CLI shape would write, and the fake `claude`'s
+ *  directory. */
+function makeFixture(): { repo: string; handoff: string; fakeClaude: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cw-int-"));
   const remote = path.join(dir, "remote.git");
   const repo = path.join(dir, "clone");
@@ -40,7 +69,7 @@ function makeFixture(): { repo: string; handoff: string } {
   fs.writeFileSync(
     handoff,
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       iid: 42,
       title: "A change",
       description: "A test review.",
@@ -50,7 +79,7 @@ function makeFixture(): { repo: string; handoff: string } {
       web_url: "https://example.com/x/-/merge_requests/42",
     }),
   );
-  return { repo, handoff };
+  return { repo, handoff, fakeClaude: makeFakeClaude(dir) };
 }
 
 async function main(): Promise<void> {
@@ -58,10 +87,21 @@ async function main(): Promise<void> {
   const extensionTestsPath = path.resolve(__dirname, "./suite/index");
   // CW_E2E_REPO and CW_E2E_HANDOFF point the test at a real clone and the
   // hand-off the CLI wrote, so the same assertions run against a live PR.
-  const { repo, handoff } =
+  const { repo, handoff, fakeClaude } =
     process.env.CW_E2E_REPO && process.env.CW_E2E_HANDOFF
-      ? { repo: process.env.CW_E2E_REPO, handoff: process.env.CW_E2E_HANDOFF }
+      ? { repo: process.env.CW_E2E_REPO, handoff: process.env.CW_E2E_HANDOFF, fakeClaude: undefined }
       : makeFixture();
+  // With the fixture, the fake `claude` is first on the PATH and no key is
+  // set, so it is the only way to a model. The editor does not start with
+  // another HOME, so on macOS the guide is cached in the user's own cache.
+  const fakeModel = fakeClaude
+    ? {
+        CW_TEST_FAKE_CLAUDE: "1",
+        PATH: `${fakeClaude}${path.delimiter}${process.env.PATH ?? ""}`,
+        XDG_CACHE_HOME: path.join(path.dirname(fakeClaude), "cache"),
+        ANTHROPIC_API_KEY: "",
+      }
+    : {};
   try {
     await runTests({
       // CW_VSCODE_EXEC runs the test host on another VS Code build (e.g. Cursor).
@@ -72,8 +112,16 @@ async function main(): Promise<void> {
       // so the test runs against this source, not the installed build.
       // --no-sandbox is needed on Linux CI, where an AppImage-extracted
       // editor has no SUID sandbox helper (set CW_NO_SANDBOX there).
-      launchArgs: [repo, "--disable-extensions", ...(process.env.CW_NO_SANDBOX ? ["--no-sandbox"] : [])],
-      extensionTestsEnv: { CW_TEST_HANDOFF: handoff },
+      // --force-disable-user-env keeps the environment given here: without
+      // it the editor reads the login shell's, and its PATH would put a
+      // real `claude` before the fake one.
+      launchArgs: [
+        repo,
+        "--disable-extensions",
+        "--force-disable-user-env",
+        ...(process.env.CW_NO_SANDBOX ? ["--no-sandbox"] : []),
+      ],
+      extensionTestsEnv: { CW_TEST_HANDOFF: handoff, ...fakeModel },
     });
   } catch (error) {
     console.error("integration tests failed:", error);

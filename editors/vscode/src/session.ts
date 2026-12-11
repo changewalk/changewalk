@@ -24,7 +24,7 @@ export interface SessionOptions {
   handoffFile: string;
   /** The clone the change is checked out in. */
   repo: string;
-  /** The reading order, with notes, as the CLI sent it. */
+  /** The reading order, with the notes written so far. */
   reading: OrderedFile[];
   /** Repo-relative paths the diff shows on its right side, where comments may go. */
   files: string[];
@@ -49,8 +49,9 @@ export class ReviewSession implements vscode.Disposable {
   private draftCounter = 0;
   /** Threads GitLab holds on lines, redrawn on each reload. */
   private lineThreads: vscode.CommentThread[] = [];
-  /** The model's notes, drawn once: they do not change while the review is open. */
+  /** The model's notes, redrawn as more of them are written. */
   private noteThreads: vscode.CommentThread[] = [];
+  private reading: OrderedFile[];
   private panel: vscode.WebviewPanel | undefined;
   private lastReviewed: LastReview | undefined;
   private imagesLoaded = false;
@@ -68,6 +69,7 @@ export class ReviewSession implements vscode.Disposable {
 
   constructor(private readonly options: SessionOptions) {
     this.backend = makeBackend(options.repo, options.handoff, options.handoffFile);
+    this.reading = options.reading;
     this.fileSet = new Set(options.files);
     this.storage = vscode.Uri.joinPath(options.context.globalStorageUri, "pictures");
     this.controller = vscode.comments.createCommentController("changewalk", "changewalk review");
@@ -322,8 +324,25 @@ export class ReviewSession implements vscode.Disposable {
     }
   }
 
+  /** How many of the model's notes are drawn on the diff. */
+  get notesShown(): number {
+    return this.noteThreads.length;
+  }
+
+  /** Takes the reading order as it is now. The notes are written after the
+   *  diff opens, a file at a time, so this is called as they come. */
+  setReading(reading: OrderedFile[]): void {
+    this.reading = reading;
+    this.showNotes();
+    this.renderDescription();
+  }
+
   private showNotes(): void {
-    for (const file of this.options.reading) {
+    for (const thread of this.noteThreads) {
+      thread.dispose();
+    }
+    this.noteThreads = [];
+    for (const file of this.reading) {
       if (!this.fileSet.has(file.path)) {
         continue;
       }
@@ -401,7 +420,7 @@ export class ReviewSession implements vscode.Disposable {
       approvedBy: this.model.approvedBy,
       reviewer: this.model.reviewer,
       related: this.model.related,
-      reading: this.options.reading,
+      reading: this.reading,
       changeThreads: this.model.changeThreads,
       errors: this.model.errors,
       lastReviewed:

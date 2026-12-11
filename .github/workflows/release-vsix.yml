@@ -27,6 +27,12 @@ jobs:
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
 
+      # The extension loads the guide crate as WebAssembly, built by cargo.
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
       - name: Install dependencies
         run: npm ci
 

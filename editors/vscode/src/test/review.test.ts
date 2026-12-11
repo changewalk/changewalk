@@ -10,8 +10,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase, ackFileIsSafe } from "../review";
-import { changeNumber, readHandoff, schemaProblem, Handoff } from "../handoff";
+import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase, ackFileIsSafe, defaultBase, currentBranch } from "../review";
+import { changeNumber, localHandoff, readHandoff, schemaProblem, Handoff } from "../handoff";
 
 test("parseReviewUri reads repo, base, and mr", () => {
   const launch = parseReviewUri("/review", "repo=%2Ftmp%2Fclone&base=origin%2Fmain&mr=%2Ftmp%2F7.json");
@@ -45,18 +45,17 @@ test("fallbackBase diffs against the target branch on the origin", () => {
 });
 
 test("order puts the reading order first, then the rest in git order", () => {
-  const handoff = {
-    review: { order: [{ path: "src/b.ts" }, { path: "gone.ts" }, { path: "src/a.ts" }] },
-  } as Handoff;
-  assert.deepEqual(order(["src/a.ts", "src/b.ts", "src/c.ts"], handoff), [
+  const reading = [{ path: "src/b.ts" }, { path: "gone.ts" }, { path: "src/a.ts" }];
+  assert.deepEqual(order(["src/a.ts", "src/b.ts", "src/c.ts"], reading), [
     "src/b.ts",
     "src/a.ts",
     "src/c.ts",
   ]);
 });
 
-test("order keeps git order when the hand-off carries none", () => {
-  assert.deepEqual(order(["a", "b"], {} as Handoff), ["a", "b"]);
+test("order keeps git order when there is no reading order", () => {
+  assert.deepEqual(order(["a", "b"], undefined), ["a", "b"]);
+  assert.deepEqual(order(["a", "b"], []), ["a", "b"]);
 });
 
 test("changeNumber uses each host's prefix", () => {
@@ -116,12 +115,21 @@ test("resolveBase pins the merge base to a sha", async () => {
   assert.equal(base, git(["rev-parse", "main"]));
 });
 
+test("a branch opened with no CLI is diffed against the default branch, as a local change", async () => {
+  // No origin here, so the usual names are tried.
+  assert.equal(await defaultBase(repo), "main");
+  assert.equal(await currentBranch(repo), "feature");
+  const handoff = localHandoff(repo, "feature", "main");
+  assert.equal(changeNumber(handoff), "local");
+  assert.equal(schemaProblem(handoff.schema), undefined);
+});
+
 test("readHandoff parses a hand-off file the CLI shape would write", async () => {
   const file = join(repo, "handoff.json");
   writeFileSync(
     file,
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       cli: "/usr/local/bin/changewalk",
       iid: 42,
       title: "A change",
@@ -129,7 +137,6 @@ test("readHandoff parses a hand-off file the CLI shape would write", async () =>
       source_branch: "feature",
       target_branch: "main",
       web_url: "https://x",
-      review: null,
     }),
   );
   const handoff = await readHandoff(file);
@@ -139,9 +146,11 @@ test("readHandoff parses a hand-off file the CLI shape would write", async () =>
 });
 
 test("readHandoff refuses a schema it does not know, saying which side to update", async () => {
+  // Schema 1 is the same change, with a review the extension does not read.
   assert.equal(schemaProblem(1), undefined);
+  assert.equal(schemaProblem(2), undefined);
   assert.match(schemaProblem(undefined) ?? "", /older changewalk CLI/);
-  assert.match(schemaProblem(2) ?? "", /schema 2.*Update the changewalk extension/);
+  assert.match(schemaProblem(3) ?? "", /schema 3.*Update the changewalk extension/);
   const file = join(repo, "old-handoff.json");
   writeFileSync(file, JSON.stringify({ iid: 42, title: "A change", forge: "gitlab" }));
   await assert.rejects(readHandoff(file), /older changewalk CLI/);

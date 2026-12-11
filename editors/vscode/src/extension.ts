@@ -1,18 +1,36 @@
-// changewalk thin client for VS Code and Cursor.
+// changewalk for VS Code and Cursor.
 //
-// The CLI checks the change's branch out, writes it as JSON, and opens
-//   vscode://changewalk.changewalk/review?repo=<dir>&base=<ref>&mr=<file>&ack=<file>
-// (Cursor uses the cursor:// scheme; the handler is the same). We read the
-// hand-off, open an ordered multi-file diff of the change, and open the review
+// A review opens in one of two ways:
+//
+//   CLI     the CLI checks the change's branch out, writes it as JSON, and opens
+//           vscode://changewalk.changewalk/review?repo=<dir>&base=<ref>&mr=<file>&ack=<file>
+//           (Cursor uses the cursor:// scheme; the handler is the same)
+//   editor  "changewalk: Review this branch" reviews the branch that is
+//           checked out, with no CLI
+//
+// Either way the extension asks the model for the reading order and notes
+// itself (guide.ts), opens an ordered multi-file diff, and opens the review
 // session: threads, notes, drafts, verdicts, and the description panel.
 
 import * as vscode from "vscode";
 import { promises as fs } from "fs";
 import * as path from "path";
-import { Handoff, OrderedFile, changeNumber, readHandoff } from "./handoff";
+import { Handoff, OrderedFile, changeNumber, localHandoff, readHandoff } from "./handoff";
 import { GitApi, activateGitExtension } from "./git";
-import { EngineError } from "./engine";
-import { FileChange, ReviewLaunch, ackFileIsSafe, changedFiles, fallbackBase, order, parseReviewUri, resolveBase } from "./review";
+import { EngineError, errorText } from "./engine";
+import { GuideRequest, makeGuide } from "./guide";
+import {
+  FileChange,
+  ReviewLaunch,
+  ackFileIsSafe,
+  changedFiles,
+  currentBranch,
+  defaultBase,
+  fallbackBase,
+  order,
+  parseReviewUri,
+  resolveBase,
+} from "./review";
 import { ReviewSession } from "./session";
 
 /** A URI scheme whose content is always empty, for the base side of an
@@ -21,13 +39,25 @@ const EMPTY_SCHEME = "changewalk-empty";
 
 /** The review open now. One at a time: opening another replaces it. */
 let active: ReviewSession | undefined;
+/** The guide of the review open now, while the model still writes it. */
+let activeGuide: GuideRun | undefined;
 let extensionContext: vscode.ExtensionContext | undefined;
 
-export function activate(context: vscode.ExtensionContext): void {
+/** What the extension tells of the review open now. The tests that run in
+ *  the editor read it; nothing else does. */
+export interface ChangewalkApi {
+  /** The files in reading order, with the notes written so far; nothing
+   *  when the model gave no order. */
+  reading(): OrderedFile[] | undefined;
+  /** How many of the model's notes are drawn on the diff. */
+  notesShown(): number;
+}
+
+export function activate(context: vscode.ExtensionContext): ChangewalkApi {
   extensionContext = context;
   const run = (fn: (session: ReviewSession) => Promise<void>) => async (): Promise<void> => {
     if (!active) {
-      throw new Error("no review is open; open one from the CLI first");
+      throw new Error("no review is open; open one from the CLI, or run “changewalk: Review this branch”");
     }
     await fn(active);
   };
@@ -40,6 +70,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void handleUri(uri).catch(reportError);
       },
     }),
+    vscode.commands.registerCommand("changewalk.reviewBranch", () => reviewBranch().catch(reportError)),
     vscode.commands.registerCommand("changewalk.openReviewFromFile", async (fileArg?: unknown) => {
       // A string argument lets the CLI, a test, or a keybinding open a
       // review straight away; without one we ask.
@@ -72,12 +103,23 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("changewalk.discardDraft", (thread: vscode.CommentThread) =>
       run(async (s) => s.discardDraft(thread))().catch(reportError),
     ),
-    { dispose: () => active?.dispose() },
+    { dispose: closeReview },
   );
+  return {
+    reading: () => activeGuide?.reading,
+    notesShown: () => active?.notesShown ?? 0,
+  };
 }
 
 export function deactivate(): void {
+  closeReview();
+}
+
+function closeReview(): void {
+  activeGuide?.stop();
+  activeGuide = undefined;
   active?.dispose();
+  active = undefined;
 }
 
 async function handleUri(uri: vscode.Uri): Promise<void> {
@@ -90,6 +132,7 @@ async function handleUri(uri: vscode.Uri): Promise<void> {
   await openReview(launch);
 }
 
+/** Opens the review the CLI handed over. */
 async function openReview(launch: ReviewLaunch): Promise<void> {
   const handoff = await readHandoff(launch.mr);
   const repo = launch.repo ?? handoff.repo ?? firstWorkspaceFolder();
@@ -99,34 +142,138 @@ async function openReview(launch: ReviewLaunch): Promise<void> {
   if (!repo) {
     throw new Error("no repository for the review; open the clone, or launch from the CLI");
   }
+  const baseRef = launch.base ?? fallbackBase(handoff.target_branch);
+  const baseSha = handoff.review_base_sha ?? (await resolveBase(repo, baseRef));
+  await showReview(handoff, launch.mr, repo, baseSha, {
+    title: handoff.title,
+    description: handoff.description ?? "",
+  });
+}
+
+/** Reviews the branch checked out in the workspace, with no CLI: its diff
+ *  against the default branch, uncommitted work and all. */
+async function reviewBranch(): Promise<void> {
+  const repo = firstWorkspaceFolder();
+  if (!repo) {
+    throw new Error("no folder is open; open the clone of the branch to review");
+  }
+  const base = await defaultBase(repo);
+  const baseSha = await resolveBase(repo, base);
+  const handoff = localHandoff(repo, await currentBranch(repo), base.replace(/^origin\//, ""));
+  // No hand-off file: a local branch asks the host nothing, so none is read.
+  await showReview(handoff, "", repo, baseSha, {});
+}
+
+/** Opens the diff of `repo` against `baseSha` in reading order, then the
+ *  review session. `change` is what the model is told of the change. */
+async function showReview(
+  handoff: Handoff,
+  handoffFile: string,
+  repo: string,
+  baseSha: string,
+  change: { title?: string; description?: string },
+): Promise<void> {
   const git = await activateGitExtension();
   if (!git) {
     throw new SetupError("the Git extension is not available, so the diff cannot be shown; enable the built-in Git extension");
   }
-
-  const baseRef = launch.base ?? fallbackBase(handoff.target_branch);
-  const baseSha = handoff.review_base_sha ?? await resolveBase(repo, baseRef);
   const entries = await changedFiles(repo, baseSha, !!handoff.local);
   if (entries.size === 0) {
     void vscode.window.showInformationMessage(`${changeNumber(handoff)} has no changed files to review.`);
     return;
   }
-  const files = order([...entries.keys()], handoff);
+
+  closeReview();
+  const guide = startGuide({ repo, base: baseSha, untracked: !!handoff.local, ...change });
+  activeGuide = guide;
+  // The diff opens once the files have an order. The notes come after.
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "changewalk: making the reading order", cancellable: true },
+    (_, skip) => Promise.race([guide.ordered, new Promise<void>((resolve) => skip.onCancellationRequested(() => resolve()))]),
+  );
+  if (activeGuide !== guide) {
+    // Another review was opened while this one waited for its order.
+    return;
+  }
+  const files = order([...entries.keys()], guide.reading);
   await openDiff(handoff, repo, git, baseSha, files, entries);
 
-  active?.dispose();
   void vscode.commands.executeCommand("setContext", "changewalk.reviewing", true);
-  active = new ReviewSession({
+  const session = new ReviewSession({
     context: requireContext(),
     handoff,
-    handoffFile: launch.mr,
+    handoffFile,
     repo,
-    reading: readingOrder(handoff, files),
+    reading: readingOrder(guide.reading, files),
     files,
     leftUri: (file) => (entries.get(file) === "A" ? undefined : git.toGitUri(vscode.Uri.file(path.join(repo, file)), baseSha)),
     openChangesSinceReview: (sha) => openDiffAgainst(handoff, repo, git, sha),
   });
-  await active.start();
+  active = session;
+  guide.onChange = () => session.setReading(readingOrder(guide.reading, files));
+  await session.start();
+}
+
+/** A guide being made: the reading order as it is so far. */
+interface GuideRun {
+  /** The files in reading order, with the notes written so far. Undefined
+   *  until the model has ordered them, and for good when it could not. */
+  reading: OrderedFile[] | undefined;
+  /** Settles when the order is known, or is known not to come. */
+  ordered: Promise<void>;
+  /** Called when `reading` changes after `ordered` has settled. */
+  onChange?: () => void;
+  stop(): void;
+}
+
+/** Asks for the guide of a diff. It never throws: with no order the review
+ *  opens in git's order, and a warning says why. */
+function startGuide(request: GuideRequest): GuideRun {
+  const abort = new AbortController();
+  let settle = (): void => undefined;
+  const run: GuideRun = {
+    reading: undefined,
+    ordered: new Promise<void>((resolve) => (settle = resolve)),
+    stop: () => abort.abort(),
+  };
+  if (!vscode.workspace.getConfiguration("changewalk").get<boolean>("readingOrder", true)) {
+    settle();
+    return run;
+  }
+  const changed = (reading: OrderedFile[]) => {
+    run.reading = reading;
+    settle();
+    run.onChange?.();
+  };
+  const made = makeGuide(
+    request,
+    (shown) => {
+      if ("order" in shown) {
+        changed(shown.order);
+      } else if (run.reading) {
+        const { path: file, notes } = shown.notes;
+        changed(run.reading.map((entry) => (entry.path === file ? { ...entry, notes } : entry)));
+      }
+    },
+    abort.signal,
+  );
+  void vscode.window.setStatusBarMessage("$(sync~spin) changewalk: writing the reading order and notes", made.catch(() => undefined));
+  made
+    .then(({ guide, warning }) => {
+      if (guide) {
+        changed(guide.order);
+      }
+      if (warning) {
+        void vscode.window.showWarningMessage(`changewalk: ${warning}`);
+      }
+    })
+    .catch((error) => {
+      if (!abort.signal.aborted) {
+        void vscode.window.showWarningMessage(`changewalk: no reading order: ${errorText(error)}`);
+      }
+    })
+    .finally(settle);
+  return run;
 }
 
 /** Opens the changed files as one multi-file diff against `baseSha`. */
@@ -159,9 +306,9 @@ async function openDiffAgainst(handoff: Handoff, repo: string, git: GitApi, sha:
   await openDiff(handoff, repo, git, sha, [...entries.keys()], entries);
 }
 
-/** The reading order of the files, with each file's reason and notes where the CLI sent them. */
-function readingOrder(handoff: Handoff, files: string[]): OrderedFile[] {
-  const byPath = new Map((handoff.review?.order ?? []).map((entry) => [entry.path, entry]));
+/** The files in the order shown, each with its reason and notes where the guide has them. */
+function readingOrder(reading: OrderedFile[] | undefined, files: string[]): OrderedFile[] {
+  const byPath = new Map((reading ?? []).map((entry) => [entry.path, entry]));
   return files.map((file) => byPath.get(file) ?? { path: file });
 }
 

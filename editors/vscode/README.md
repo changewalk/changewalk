@@ -2,7 +2,11 @@
 
 This extension shows a changewalk review in VS Code or Cursor. The `changewalk`
 CLI picks the change, checks its branch out and opens the editor. The extension
-shows the review.
+shows the review, and asks the model for the reading order and notes.
+
+You can also review with no CLI: **changewalk: Review this branch** opens the
+branch that is checked out, diffed against the default branch, in reading
+order.
 
 One extension serves both editors. Cursor is a fork of VS Code and runs the same
 `.vsix`. Only the launch scheme (`vscode://` or `cursor://`, both handled here)
@@ -50,8 +54,20 @@ To build it from source, see [Develop](#develop).
 A [local branch](../../docs/local-branches.md) has no change on the host. It
 opens with its commits as the description, and has no threads or verdicts.
 
-The extension does not call a model. The reading order and notes come in the
-hand-off's `review` field, which the CLI fills.
+## Reading order and notes
+
+The extension asks the model when a review opens: `ANTHROPIC_API_KEY`, else
+the `claude` command (Claude Code) signed in. The diff opens as soon as the
+files have an order. The notes come in after, a file at a time. A guide is
+cached, so the same diff opens at once the next time.
+
+The logic is the [`guide/`](../../guide) crate, which Zed uses too. The
+extension loads it as WebAssembly (`out/guide.wasm`) and only does its input
+and output (`src/guide.ts`). See
+[docs/design/guide.md](../../docs/design/guide.md).
+
+Set `changewalk.readingOrder` to `false` to open reviews without asking a
+model.
 
 ## How it is launched
 
@@ -66,10 +82,13 @@ vscode://changewalk.changewalk/review?repo=<clone>&base=<ref>&mr=<hand-off.json>
 - `mr`: the path of the hand-off JSON the CLI wrote (the change in GitLab's
   shape, with a `forge` field).
 
-To try it without the CLI, run **changewalk: Open a review from a hand-off
+To open a hand-off by hand, run **changewalk: Open a review from a hand-off
 file** from the Command Palette, and give it a hand-off JSON path.
 
 ## Develop
+
+The build compiles the guide crate to WebAssembly, so it needs Rust with the
+target: `rustup target add wasm32-unknown-unknown`.
 
 ```sh
 npm ci
