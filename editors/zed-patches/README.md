@@ -8,6 +8,11 @@ series on upstream Zed:
 
 There is no Zed fork. The scripts clone upstream Zed and apply these patches.
 
+The reading order is not in a patch. It is the `guide/` crate of this
+repository, which `script/build-zed.sh` copies into the tree as
+`crates/changewalk_guide`. Patch 0020 adds it to Zed's workspace and calls
+it. The tree does not compile until the crate is copied in.
+
 | Task | Command |
 | --- | --- |
 | Build and install the app | `script/build-zed.sh` |

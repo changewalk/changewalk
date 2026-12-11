@@ -11,7 +11,10 @@
 #   2. Clones upstream Zed (zed-industries/zed) at that ref into a build dir
 #      outside this repository (reused between runs).
 #   3. Applies editors/zed-patches/*.patch on top with `git am`.
-#   4. Builds the release bundle with upstream Zed's bundler for this OS
+#   4. Copies guide/ (the reading-order crate) into the build tree as
+#      crates/changewalk_guide. The patches only refer to it, so the logic
+#      has one copy: the one in this repository.
+#   5. Builds the release bundle with upstream Zed's bundler for this OS
 #      (bundle-mac / bundle-linux / bundle-freebsd).
 #
 # On macOS the result is its own app, "Zed changewalk.app" (bundle ID
@@ -132,7 +135,17 @@ if ! git am --3way "${PATCHES[@]}"; then
 fi
 echo "==> Patches applied. Build tree at $(git rev-parse --short HEAD)."
 
-# --- 4. build + install -----------------------------------------------------
+# --- 4. copy the guide crate in ----------------------------------------------
+# Zed compiles the same crate the VS Code and Cursor extension loads as
+# WebAssembly. It is copied, not patched in, so it is written once.
+GUIDE_DIR="$BUILD_DIR/crates/changewalk_guide"
+[ -f "$REPO_DIR/guide/Cargo.toml" ] || die "missing $REPO_DIR/guide (the reading-order crate)"
+echo "==> Copying guide/ into crates/changewalk_guide ..."
+rm -rf "$GUIDE_DIR"
+mkdir -p "$GUIDE_DIR"
+cp -R "$REPO_DIR/guide/Cargo.toml" "$REPO_DIR/guide/src" "$REPO_DIR/guide/prompts" "$GUIDE_DIR/"
+
+# --- 5. build + install -----------------------------------------------------
 [ -x "$BUNDLER" ] || die "upstream bundler '$BUNDLER' not found in the build dir."
 echo "==> Building: $BUNDLER ${BUNDLE_ARGS[*]+${BUNDLE_ARGS[*]}}"
 "./$BUNDLER" "${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}"

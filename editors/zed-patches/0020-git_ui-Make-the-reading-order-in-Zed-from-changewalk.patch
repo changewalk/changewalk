@@ -1,0 +1,1022 @@
+From 106c9dffe6c333bd5d56a1a86c1c5291916d292e Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:29:43 +0000
+Subject: [PATCH] git_ui: Make the reading order in Zed, from changewalk's
+ guide crate
+
+A branch diff now has a reading order whether or not the changewalk CLI
+opened it. Zed asks the model itself: when the CLI's review URL opens the
+diff, and when the branch diff action does.
+
+The logic is not in this patch. It is the changewalk_guide crate, which
+changewalk's build script copies into crates/changewalk_guide from the
+changewalk repository; the VS Code and Cursor extension runs the same
+code as WebAssembly. The crate decides every step and does no input or
+output. review_guide.rs runs the programs, posts the requests and reads
+the files it asks for.
+
+- Add changewalk_guide to the workspace and to git_ui.
+- review_guide.rs: the input and output of a guide.
+- Ask for the order with no hand-off, and for a diff against HEAD.
+- The branch diff action asks for the order when the files have loaded.
+- Stop reading a review from the hand-off and asking `changewalk review`;
+  read hand-off schema 2, which has neither.
+---
+ Cargo.lock                            |   9 +
+ Cargo.toml                            |   2 +
+ crates/git_ui/Cargo.toml              |   1 +
+ crates/git_ui/src/branch_diff.rs      |  73 +++--
+ crates/git_ui/src/diff_multibuffer.rs | 122 +++++----
+ crates/git_ui/src/git_ui.rs           |   1 +
+ crates/git_ui/src/review_guide.rs     | 379 ++++++++++++++++++++++++++
+ crates/git_ui/src/review_host.rs      |  66 ++---
+ crates/git_ui/src/review_order.rs     |  16 +-
+ 9 files changed, 534 insertions(+), 135 deletions(-)
+ create mode 100644 crates/git_ui/src/review_guide.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index d217428e42..30c8c6f8ef 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2884,6 +2884,14 @@ dependencies = [
+  "rand_core 0.10.1",
+ ]
+ 
++[[package]]
++name = "changewalk-guide"
++version = "0.2.0"
++dependencies = [
++ "serde",
++ "serde_json",
++]
++
+ [[package]]
+ name = "channel"
+ version = "0.1.0"
+@@ -7162,6 +7170,7 @@ dependencies = [
+  "async-channel 2.5.0",
+  "buffer_diff",
+  "call",
++ "changewalk-guide",
+  "client",
+  "collections",
+  "component",
+diff --git a/Cargo.toml b/Cargo.toml
+index 41a16362e0..79684e90db 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -27,6 +27,7 @@ members = [
+     "crates/buffer_diff",
+     "crates/call",
+     "crates/call_hierarchy",
++    "crates/changewalk_guide",
+     "crates/channel",
+     "crates/cli",
+     "crates/client",
+@@ -310,6 +311,7 @@ breadcrumbs = { path = "crates/breadcrumbs" }
+ buffer_diff = { path = "crates/buffer_diff" }
+ call = { path = "crates/call" }
+ call_hierarchy = { path = "crates/call_hierarchy" }
++changewalk_guide = { path = "crates/changewalk_guide", package = "changewalk-guide" }
+ channel = { path = "crates/channel" }
+ cli = { path = "crates/cli", default-features = false }
+ client = { path = "crates/client" }
+diff --git a/crates/git_ui/Cargo.toml b/crates/git_ui/Cargo.toml
+index 8a56ae4f9e..98c1f84dd4 100644
+--- a/crates/git_ui/Cargo.toml
++++ b/crates/git_ui/Cargo.toml
+@@ -24,6 +24,7 @@ askpass.workspace = true
+ async-channel.workspace = true
+ buffer_diff.workspace = true
+ call = { workspace = true, optional = true }
++changewalk_guide.workspace = true
+ client.workspace = true
+ collections.workspace = true
+ component.workspace = true
+diff --git a/crates/git_ui/src/branch_diff.rs b/crates/git_ui/src/branch_diff.rs
+index 86e7d38e0b..f121f103b3 100644
+--- a/crates/git_ui/src/branch_diff.rs
++++ b/crates/git_ui/src/branch_diff.rs
+@@ -77,10 +77,16 @@ impl Addon for BranchDiffAddon {
+     }
+ }
+ 
+-/// What a `zed://git/review` launch asks the branch diff to do once open.
++/// What comes with a branch diff that is opened to be read.
+ #[derive(Clone)]
+-struct ReviewLaunch {
+-    merge_request_file: Option<std::path::PathBuf>,
++enum ReviewLaunch {
++    /// The branch diff action: the files in reading order, with notes.
++    Diff,
++    /// A `zed://git/review` launch from the changewalk CLI: the change the
++    /// hand-off file names above the files, and nothing else left open.
++    Change {
++        merge_request_file: Option<std::path::PathBuf>,
++    },
+ }
+ 
+ impl BranchDiff {
+@@ -97,11 +103,11 @@ impl BranchDiff {
+         window: &mut Window,
+         cx: &mut Context<Workspace>,
+     ) {
+-        Self::deploy_branch_diff_impl(workspace, None, None, window, cx);
++        Self::deploy_branch_diff_impl(workspace, None, Some(ReviewLaunch::Diff), window, cx);
+     }
+ 
+-    /// Opens the branch diff and asks the model for a review order as soon as
+-    /// the files have loaded. Used by the `zed://git/review` URL. A `base_ref`
++    /// Opens the branch diff with the change the changewalk CLI handed over,
++    /// in reading order. Used by the `zed://git/review` URL. A `base_ref`
+     /// replaces the default branch, for a merge request stacked on another.
+     ///
+     /// The URL often arrives before the project has scanned its repository,
+@@ -130,7 +136,7 @@ impl BranchDiff {
+                         Self::deploy_branch_diff_impl(
+                             workspace,
+                             base_ref.clone(),
+-                            Some(ReviewLaunch {
++                            Some(ReviewLaunch::Change {
+                                 merge_request_file: merge_request_file.clone(),
+                             }),
+                             window,
+@@ -355,21 +361,30 @@ impl BranchDiff {
+                     branch_diff.move_to_entry(entry, window, cx);
+                 });
+             }
+-            if let Some(review) = review {
+-                // The view is being reused for another branch, so nothing
+-                // of the previous review may linger: not the header, not the
+-                // order, not the threads, and not the primed thread.
+-                existing.update(cx, |item, cx| {
++            match review {
++                Some(ReviewLaunch::Change { merge_request_file }) => {
++                    // The view is being reused for another branch, so nothing
++                    // of the previous review may linger: not the header, not
++                    // the order, not the threads, and not the primed thread.
++                    existing.update(cx, |item, cx| {
++                        item.diff.update(cx, |diff, cx| {
++                            diff.reset_review(window, cx);
++                            diff.load_merge_request(merge_request_file, cx);
++                            diff.suggest_review_order_when_loaded(window, cx)
++                        });
++                        item.ask_thread_prepared = false;
++                        item._prepare_ask_thread_task.take();
++                        item.prepare_ask_thread_when_ordered(window, cx);
++                    });
++                    Self::close_other_tabs(workspace, window, cx);
++                }
++                // An order that is already there is kept.
++                Some(ReviewLaunch::Diff) => existing.update(cx, |item, cx| {
+                     item.diff.update(cx, |diff, cx| {
+-                        diff.reset_review(window, cx);
+-                        diff.load_merge_request(review.merge_request_file, cx);
+                         diff.suggest_review_order_when_loaded(window, cx)
+                     });
+-                    item.ask_thread_prepared = false;
+-                    item._prepare_ask_thread_task.take();
+-                    item.prepare_ask_thread_when_ordered(window, cx);
+-                });
+-                Self::close_other_tabs(workspace, window, cx);
++                }),
++                None => {}
+             }
+             return;
+         }
+@@ -392,15 +407,23 @@ impl BranchDiff {
+                 branch_diff.move_to_entry(entry, window, cx);
+             });
+         }
+-        if let Some(review) = review {
+-            branch_diff.update(cx, |item, cx| {
++        match review {
++            Some(ReviewLaunch::Change { merge_request_file }) => {
++                branch_diff.update(cx, |item, cx| {
++                    item.diff.update(cx, |diff, cx| {
++                        diff.load_merge_request(merge_request_file, cx);
++                        diff.suggest_review_order_when_loaded(window, cx)
++                    });
++                    item.prepare_ask_thread_when_ordered(window, cx);
++                });
++                Self::close_other_tabs(workspace, window, cx);
++            }
++            Some(ReviewLaunch::Diff) => branch_diff.update(cx, |item, cx| {
+                 item.diff.update(cx, |diff, cx| {
+-                    diff.load_merge_request(review.merge_request_file, cx);
+                     diff.suggest_review_order_when_loaded(window, cx)
+                 });
+-                item.prepare_ask_thread_when_ordered(window, cx);
+-            });
+-            Self::close_other_tabs(workspace, window, cx);
++            }),
++            None => {}
+         }
+     }
+ 
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+index a58856056f..9f60727df6 100644
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -3,6 +3,7 @@ use crate::{
+     git_panel::{GitPanel, GitStatusEntry},
+     git_panel_settings::GitPanelSettings,
+     review_cache::{self, LastReview},
++    review_guide::{self, GuideRequest},
+     review_host::{
+         self, Approvals, AskKind, Engine, GeneralDiscussion, GitLabComment, RelatedIssue,
+         RemoteDiscussion, RemoteNote, RemoteThreads, ReviewerStanding, ReviewerState, Upload,
+@@ -86,12 +87,12 @@ pub struct DiffMultibuffer {
+     pending_notes: Option<ReviewNotes>,
+     _review_order_wait_task: Option<Task<()>>,
+     merge_request: Option<MergeRequestHeader>,
+-    /// The changewalk CLI that opened the review, which every host and
+-    /// model call goes through. None without a hand-off.
++    /// The changewalk CLI that opened the review, which every host call
++    /// and draft goes through. None without a hand-off.
+     engine: Option<Engine>,
+-    /// The reading order the hand-off carried, `{"order": …}`, until the
+-    /// files have loaded and it can be applied.
+-    handed_review: Option<serde_json::Value>,
++    /// The title and description of the change the hand-off names, which
++    /// the model is told when it orders the files. None without a hand-off.
++    guide_change: Option<(String, String)>,
+     _merge_request_task: Option<Task<()>>,
+     _merge_request_details_task: Option<Task<()>>,
+     /// The pictures of the description on their way from GitLab.
+@@ -457,7 +458,7 @@ impl DiffMultibuffer {
+             _review_order_wait_task: None,
+             merge_request: None,
+             engine: None,
+-            handed_review: None,
++            guide_change: None,
+             _merge_request_task: None,
+             _merge_request_details_task: None,
+             _description_images_task: None,
+@@ -719,7 +720,7 @@ impl DiffMultibuffer {
+         self._review_notes_task.take();
+         self.merge_request = None;
+         self.engine = None;
+-        self.handed_review = None;
++        self.guide_change = None;
+         self.review_summary = None;
+         self._general_thread_task.take();
+         self.general_threads.clear();
+@@ -745,8 +746,8 @@ impl DiffMultibuffer {
+ 
+     /// Shows the change above the diff, as the changewalk CLI handed it
+     /// over in `file`, and keeps the CLI it names for every later call.
+-    /// Without a hand-off there is no change to show; a review starts from
+-    /// the CLI.
++    /// Without a hand-off there is no change to show: the diff is read in
++    /// order all the same.
+     pub(crate) fn load_merge_request(
+         &mut self,
+         file: Option<std::path::PathBuf>,
+@@ -780,7 +781,10 @@ impl DiffMultibuffer {
+             let merge_request = handoff.merge_request;
+             this.update(cx, |this, cx| {
+                 this.engine = Some(handoff.engine);
+-                this.handed_review = handoff.review;
++                this.guide_change = Some((
++                    merge_request.title.clone(),
++                    merge_request.description.clone().unwrap_or_default(),
++                ));
+                 if merge_request.local {
+                     cx.notify();
+                     return;
+@@ -2746,9 +2750,9 @@ impl DiffMultibuffer {
+         self.branch_diff.read(cx).is_tree_base_loading() || !self._task.is_ready()
+     }
+ 
+-    /// Sets the reading order once every file has loaded: the one the
+-    /// hand-off carried, else one the changewalk CLI makes now. Keeps an
+-    /// order that is already set; does nothing without a hand-off.
++    /// Asks for the reading order once every file has loaded. Keeps an
++    /// order that is already set. It needs no hand-off: a branch diff
++    /// opened in Zed itself is ordered too.
+     pub(crate) fn suggest_review_order_when_loaded(
+         &mut self,
+         window: &mut Window,
+@@ -2791,7 +2795,7 @@ impl DiffMultibuffer {
+             }
+             this.update_in(cx, |this, window, cx| {
+                 this.review_order_state = ReviewOrderState::Idle;
+-                if this.review_order.is_none() && this.engine.is_some() {
++                if this.review_order.is_none() {
+                     this.suggest_review_order(window, cx);
+                 }
+                 cx.notify();
+@@ -2800,31 +2804,46 @@ impl DiffMultibuffer {
+         }));
+     }
+ 
+-    /// Sets the order the hand-off carried, else asks `changewalk review`
+-    /// for one: the order lands as soon as the model gives it, then each
+-    /// file's notes as the model writes them.
++    /// Makes the reading order of the diff on screen (`review_guide.rs`):
++    /// the cached one, else one the model writes now. The order lands as
++    /// soon as the model gives it, then each file's notes as it writes them.
+     pub(crate) fn suggest_review_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+         if self.review_order_state == ReviewOrderState::Suggesting
+             || !AgentSettings::get_global(cx).enabled(cx)
+         {
+             return;
+         }
+-        if self.apply_handed_review(window, cx) {
+-            return;
+-        }
+-        let Some(engine) = self.engine.clone() else {
+-            self.fail_review_order(
+-                "no change is loaded; open the review from the changewalk CLI".into(),
+-                cx,
+-            );
++        // The guide reads the working tree against a commit.
++        let base = match self.diff_base(cx) {
++            DiffBase::Merge { base_ref } => base_ref.to_string(),
++            DiffBase::Head => "HEAD".to_string(),
++            DiffBase::Index | DiffBase::Staged => {
++                self.fail_review_order(
++                    "a reading order needs a diff against a commit or a branch".into(),
++                    cx,
++                );
++                return;
++            }
++        };
++        let Some(work_dir) = self.work_dir(cx) else {
++            self.fail_review_order("the diff is in no repository".into(), cx);
+             return;
+         };
++        let (title, description) = self.guide_change.clone().unwrap_or_default();
++        let request = GuideRequest {
++            work_dir,
++            base,
++            title,
++            description,
++            http: cx.http_client(),
++            executor: cx.background_executor().clone(),
++        };
+ 
+         self.pending_notes.take();
+         self.review_order_state = ReviewOrderState::Suggesting;
+         cx.notify();
+         let (steps_tx, mut steps) = futures::channel::mpsc::unbounded();
+-        let review = cx.background_spawn(engine.review(steps_tx));
++        let review = cx.background_spawn(review_guide::make(request, steps_tx));
+         // Setting the order drops `_review_order_task`, so the stream runs
+         // as the notes task, which outlives it.
+         self._review_notes_task = Some(cx.spawn_in(window, async move |this, cx| {
+@@ -2840,20 +2859,27 @@ impl DiffMultibuffer {
+             }
+             let result = review.await;
+             this.update_in(cx, |this, window, cx| match result {
+-                Ok(review) => match review.as_ref().and_then(ReviewOrder::from_json) {
+-                    Some(order) => this.set_review_order(Some(Arc::new(order)), window, cx),
+-                    None if this.review_order.is_none() => this.fail_review_order(
+-                        "the branch is not fetched, or the diff is empty".into(),
+-                        cx,
+-                    ),
+-                    None => {}
+-                },
+-                Err(error) if this.review_order.is_some() => {
+-                    log::warn!("review notes failed: {error:#}");
+-                    this.show_workspace_error(
+-                        format!("The review order has no notes: {error:#}"),
+-                        cx,
+-                    );
++                Ok((review, warning)) => {
++                    match review.as_ref().and_then(ReviewOrder::from_json) {
++                        Some(order) => {
++                            let with_notes = order.entries().iter();
++                            let with_notes = with_notes.filter(|entry| !entry.notes.is_empty());
++                            log::info!(
++                                "review guide: {} files in reading order, {} with notes",
++                                order.len(),
++                                with_notes.count()
++                            );
++                            this.set_review_order(Some(Arc::new(order)), window, cx)
++                        }
++                        None => {
++                            this.review_order_state = ReviewOrderState::Idle;
++                            cx.notify();
++                        }
++                    }
++                    if let Some(warning) = warning {
++                        log::warn!("review guide: {warning}");
++                        this.show_workspace_error(format!("The review order: {warning}"), cx);
++                    }
+                 }
+                 Err(error) => this.fail_review_order(format!("{error:#}").into(), cx),
+             })
+@@ -2884,22 +2910,8 @@ impl DiffMultibuffer {
+         }
+     }
+ 
+-    /// Sets the order the hand-off carried, once; false when it carried none.
+-    fn apply_handed_review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+-        let Some(order) = self
+-            .handed_review
+-            .take()
+-            .as_ref()
+-            .and_then(ReviewOrder::from_json)
+-        else {
+-            return false;
+-        };
+-        self.review_order_state = ReviewOrderState::Idle;
+-        self.set_review_order(Some(Arc::new(order)), window, cx);
+-        true
+-    }
+-
+     fn fail_review_order(&mut self, message: SharedString, cx: &mut Context<Self>) {
++        log::warn!("review guide: no reading order: {message}");
+         self._review_order_task.take();
+         self.review_order_state = ReviewOrderState::Failed(message.clone());
+         self.show_workspace_error(format!("Failed to suggest a review order: {message}"), cx);
+diff --git a/crates/git_ui/src/git_ui.rs b/crates/git_ui/src/git_ui.rs
+index e2b83f9727..c4c2ef48d7 100644
+--- a/crates/git_ui/src/git_ui.rs
++++ b/crates/git_ui/src/git_ui.rs
+@@ -55,6 +55,7 @@ pub mod project_diff;
+ pub(crate) mod remote_output;
+ pub mod repository_selector;
+ mod review_cache;
++mod review_guide;
+ mod review_host;
+ mod review_order;
+ pub mod solo_diff_view;
+diff --git a/crates/git_ui/src/review_guide.rs b/crates/git_ui/src/review_guide.rs
+new file mode 100644
+index 0000000000..3d722a925f
+--- /dev/null
++++ b/crates/git_ui/src/review_guide.rs
+@@ -0,0 +1,379 @@
++//! The reading order and notes of a diff, made here in Zed.
++//!
++//! The logic is the `changewalk_guide` crate, which changewalk's build
++//! script copies into this tree from the changewalk repository: the same
++//! code the VS Code and Cursor extension runs. It decides every step and
++//! does no input or output. This file is the hands: it runs the programs,
++//! posts the requests, and reads and writes the files the crate asks for.
++//! So a branch diff has a reading order whether or not the changewalk CLI
++//! opened it.
++
++use anyhow::{Context as _, Result, anyhow, bail};
++use changewalk_guide::{Event, Job, Next, Request};
++use futures::{
++    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, StreamExt as _,
++    channel::mpsc::UnboundedSender, io::BufReader,
++};
++use gpui::{
++    BackgroundExecutor, FutureExt as _,
++    http_client::{AsyncBody, HttpClient, Method, http},
++};
++use serde_json::Value;
++use std::{
++    collections::BTreeMap,
++    path::{Path, PathBuf},
++    sync::Arc,
++    time::Duration,
++};
++use util::command::{Stdio, new_command};
++
++/// The diff to guide the reader through, and what does the work.
++pub struct GuideRequest {
++    /// The clone the diff is in.
++    pub work_dir: PathBuf,
++    /// What the diff is against: a branch or a commit.
++    pub base: String,
++    /// The change's title and description; empty for a branch that was
++    /// opened with no change.
++    pub title: String,
++    pub description: String,
++    pub http: Arc<dyn HttpClient>,
++    pub executor: BackgroundExecutor,
++}
++
++/// A guide as it ends: `{"guide_version": …, "order": […]}`, none when the
++/// diff has no files, and what is missing from it, if anything.
++pub type Made = (Option<Value>, Option<String>);
++
++/// Makes the guide. The order goes to `steps` as soon as the model gives
++/// it, as `{"order": …}`, then each file's notes as `{"notes": …}`; a
++/// cached guide sends nothing and is returned whole.
++pub async fn make(request: GuideRequest, steps: UnboundedSender<Value>) -> Result<Made> {
++    let env = std::env::vars_os()
++        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
++        .collect();
++    make_in(request, env, steps).await
++}
++
++/// [`make`], in the environment `env`: where the cache is, how a model is
++/// reached, and which model.
++async fn make_in(
++    request: GuideRequest,
++    env: BTreeMap<String, String>,
++    steps: UnboundedSender<Value>,
++) -> Result<Made> {
++    let mut job = Job::new(Request {
++        base: request.base.clone(),
++        // The branch diff shows the files git does not track yet.
++        untracked: true,
++        title: request.title.clone(),
++        description: request.description.clone(),
++        os: std::env::consts::OS.to_string(),
++        env,
++    });
++    let mut step = job.step(Event::Start);
++    loop {
++        for shown in step.show {
++            steps.unbounded_send(shown).ok();
++        }
++        let event = match step.next {
++            Next::Run {
++                program,
++                args,
++                env,
++                stdin,
++                in_repo,
++                lines,
++                idle_secs,
++            } => {
++                let dir = if in_repo {
++                    request.work_dir.clone()
++                } else {
++                    std::env::temp_dir()
++                };
++                let mut command = new_command(&program);
++                command
++                    .args(&args)
++                    .envs(env)
++                    .current_dir(dir)
++                    .stdin(Stdio::piped())
++                    .stdout(Stdio::piped())
++                    .stderr(Stdio::piped())
++                    .kill_on_drop(true);
++                let ran = if lines {
++                    let idle = Duration::from_secs(idle_secs);
++                    run_streaming(command, stdin, idle, &request.executor, &mut job, &steps).await
++                } else {
++                    run(command, stdin).await
++                };
++                ran.unwrap_or_else(|error| Event::Failed {
++                    message: format!("could not run {program}: {error:#}"),
++                })
++            }
++            Next::Post {
++                url,
++                headers,
++                body,
++                idle_secs,
++            } => {
++                let idle = Duration::from_secs(idle_secs);
++                post(&request, url, headers, body, idle, &mut job, &steps)
++                    .await
++                    .unwrap_or_else(|error| Event::Failed {
++                        message: format!("{error:#}"),
++                    })
++            }
++            Next::Find { name, dirs } => Event::Found {
++                path: dirs
++                    .iter()
++                    .map(|dir| Path::new(dir).join(&name))
++                    .find(|file| file.is_absolute() && file.is_file())
++                    .map(|file| file.to_string_lossy().into_owned()),
++            },
++            Next::Read { file } => Event::Text {
++                text: std::fs::read_to_string(file).ok(),
++            },
++            Next::Write { file, text } => {
++                // The cache is a nicety: a guide that cannot be kept is
++                // still shown.
++                if let Some(dir) = Path::new(&file).parent() {
++                    std::fs::create_dir_all(dir).ok();
++                }
++                std::fs::write(&file, text).ok();
++                Event::Wrote
++            }
++            Next::More => bail!("the guide asked for more lines with nothing running"),
++            Next::Done { review, warning } => {
++                let review = review.map(serde_json::to_value).transpose()?;
++                return Ok((review, warning));
++            }
++            Next::Fail { message } => bail!(message),
++        };
++        step = job.step(event);
++    }
++}
++
++/// Runs a program to its end.
++async fn run(mut command: util::command::Command, stdin: String) -> Result<Event> {
++    let mut child = command.spawn()?;
++    if let Some(mut pipe) = child.stdin.take() {
++        pipe.write_all(stdin.as_bytes()).await.ok();
++        pipe.close().await.ok();
++    }
++    let output = child.output().await?;
++    Ok(Event::Ran {
++        code: output.status.code().unwrap_or(-1),
++        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
++        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
++    })
++}
++
++/// Hands one line to the guide, and what it then wants drawn to `steps`.
++fn report_line(job: &mut Job, steps: &UnboundedSender<Value>, text: String) {
++    for shown in job.step(Event::Line { text }).show {
++        steps.unbounded_send(shown).ok();
++    }
++}
++
++/// Runs a program, handing each line of its output to the guide as it
++/// comes. A program that writes nothing for `idle` is stopped.
++async fn run_streaming(
++    mut command: util::command::Command,
++    stdin: String,
++    idle: Duration,
++    executor: &BackgroundExecutor,
++    job: &mut Job,
++    steps: &UnboundedSender<Value>,
++) -> Result<Event> {
++    let mut child = command.spawn()?;
++    let stdout = child.stdout.take().context("it gives no output")?;
++    let mut stderr = child.stderr.take().context("it gives no errors")?;
++    // Its input is fed and its errors are drained while its output is
++    // read, so that no pipe can block another.
++    let pipe = child.stdin.take();
++    let feed = async {
++        if let Some(mut pipe) = pipe {
++            pipe.write_all(stdin.as_bytes()).await.ok();
++            pipe.close().await.ok();
++        }
++    };
++    let errors = async {
++        let mut text = String::new();
++        stderr.read_to_string(&mut text).await.ok();
++        text
++    };
++    let read = async {
++        let mut lines = BufReader::new(stdout).lines();
++        loop {
++            match lines.next().with_timeout(idle, executor).await {
++                Ok(Some(Ok(line))) => report_line(job, steps, line),
++                Ok(Some(Err(_)) | None) => return Ok(()),
++                Err(_) => return Err(anyhow!("no reply in time")),
++            }
++        }
++    };
++    let ((), stderr, read) = futures::join!(feed, errors, read);
++    read?;
++    let status = child.status().await?;
++    Ok(Event::Ran {
++        code: status.code().unwrap_or(-1),
++        stdout: String::new(),
++        stderr,
++    })
++}
++
++/// Posts a request. A reply of status 200 goes to the guide a line at a
++/// time; any other comes back whole.
++async fn post(
++    request: &GuideRequest,
++    url: String,
++    headers: Vec<(String, String)>,
++    body: String,
++    idle: Duration,
++    job: &mut Job,
++    steps: &UnboundedSender<Value>,
++) -> Result<Event> {
++    let mut builder = http::Request::builder().method(Method::POST).uri(url);
++    for (name, value) in headers {
++        builder = builder.header(name, value);
++    }
++    let response = request
++        .http
++        .send(builder.body(AsyncBody::from(body))?)
++        .with_timeout(idle, &request.executor)
++        .await
++        .map_err(|_| anyhow!("no reply in time"))??;
++    let status = response.status().as_u16();
++    let mut reply = response.into_body();
++    if status != 200 {
++        let mut body = String::new();
++        reply.read_to_string(&mut body).await.ok();
++        return Ok(Event::Posted { status, body });
++    }
++    let mut lines = BufReader::new(reply).lines();
++    loop {
++        match lines.next().with_timeout(idle, &request.executor).await {
++            Ok(Some(line)) => report_line(job, steps, line.context("the reply stopped early")?),
++            Ok(None) => break,
++            Err(_) => bail!("no reply in time"),
++        }
++    }
++    Ok(Event::Posted {
++        status,
++        body: String::new(),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use gpui::{TestAppContext, http_client::FakeHttpClient};
++    use std::os::unix::fs::PermissionsExt as _;
++
++    fn git(dir: &Path, args: &[&str]) {
++        let status = std::process::Command::new("git")
++            .args(args)
++            .current_dir(dir)
++            .status()
++            .unwrap();
++        assert!(status.success(), "git {args:?}");
++    }
++
++    /// The guide end to end: real git, and the model's replies from a fake
++    /// API, so no model is asked. With no CLI and no change, the order is
++    /// made from the diff alone, shown as it comes, and cached.
++    #[gpui::test]
++    async fn test_a_guide_is_made_from_the_diff_alone(cx: &mut TestAppContext) {
++        cx.executor().allow_parking();
++        let scratch = std::env::temp_dir().join(format!("zed-review-guide-{}", std::process::id()));
++        std::fs::remove_dir_all(&scratch).ok();
++        let clone = scratch.join("clone");
++        std::fs::create_dir_all(&clone).unwrap();
++        git(&clone, &["init", "-q", "-b", "main"]);
++        git(&clone, &["config", "user.email", "t@example.com"]);
++        git(&clone, &["config", "user.name", "Test"]);
++        std::fs::write(clone.join("base.txt"), "base\n").unwrap();
++        git(&clone, &["add", "."]);
++        git(&clone, &["commit", "-q", "-m", "base"]);
++        git(&clone, &["checkout", "-q", "-b", "feature"]);
++        std::fs::write(clone.join("a.rs"), "fn a() {}\n").unwrap();
++        git(&clone, &["add", "."]);
++        git(&clone, &["commit", "-q", "-m", "work"]);
++        // Not committed, and not tracked: both are on screen, so both are
++        // in the guide.
++        std::fs::write(clone.join("b.rs"), "fn b() {}\n").unwrap();
++
++        // A fake `claude`, as Claude Code writes `stream-json`.
++        let bin = scratch.join("bin");
++        std::fs::create_dir_all(&bin).unwrap();
++        let line = |text: &str| {
++            serde_json::json!({"type": "stream_event", "event": {"delta": {"text": text}}})
++                .to_string()
++        };
++        let end = serde_json::json!({"type": "result", "result": "", "stop_reason": "end_turn"});
++        let script = format!(
++            "#!/bin/sh\nprompt=$(cat)\n\
++             if printf '%s' \"$prompt\" | grep -q 'read a diff in the best order'; then\n\
++             echo '{}'\nelse\necho '{}'\nfi\necho '{end}'\n",
++            line(
++                r#"[{"path": "b.rs", "reason": "Second."}, {"path": "a.rs", "reason": "First."}]"#
++            ),
++            line(r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "N"}]}]"#),
++        );
++        let claude = bin.join("claude");
++        std::fs::write(&claude, script).unwrap();
++        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
++
++        let request = || GuideRequest {
++            work_dir: clone.clone(),
++            base: "main".into(),
++            title: String::new(),
++            description: String::new(),
++            http: FakeHttpClient::with_404_response(),
++            executor: cx.executor(),
++        };
++        // The guide reads the editor's environment, which a test cannot
++        // set for itself alone; the steps are run by hand with one instead.
++        let env = [
++            ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
++            ("HOME", scratch.display().to_string()),
++        ];
++        let (review, shown) = make_with_env(request(), &env).await.unwrap();
++        let paths = |review: &Value| -> Vec<String> {
++            review["order"]
++                .as_array()
++                .unwrap()
++                .iter()
++                .map(|entry| entry["path"].as_str().unwrap().to_string())
++                .collect()
++        };
++        assert_eq!(paths(&review), ["b.rs", "a.rs"]);
++        assert_eq!(review["order"][1]["notes"][0]["text"], "N");
++        assert_eq!(paths(&shown[0]), ["b.rs", "a.rs"]);
++        assert_eq!(shown[1]["notes"]["path"], "a.rs");
++
++        // The same diff again comes from the cache: `claude` is gone.
++        std::fs::remove_file(&claude).unwrap();
++        let (cached, shown) = make_with_env(request(), &env).await.unwrap();
++        assert_eq!(cached, review);
++        assert!(shown.is_empty());
++        std::fs::remove_dir_all(&scratch).ok();
++    }
++
++    /// [`make`], with the environment the guide sees replaced by `env`.
++    async fn make_with_env(
++        request: GuideRequest,
++        env: &[(&str, String)],
++    ) -> Result<(Value, Vec<Value>)> {
++        let (steps, shown) = futures::channel::mpsc::unbounded();
++        // The sender goes with the call, so the steps end when it does.
++        let made = make_in(request, env_of(env), steps).await?;
++        Ok((made.0.context("no guide")?, shown.collect().await))
++    }
++
++    fn env_of(env: &[(&str, String)]) -> BTreeMap<String, String> {
++        env.iter()
++            .map(|(name, value)| (name.to_string(), value.clone()))
++            .collect()
++    }
++}
+diff --git a/crates/git_ui/src/review_host.rs b/crates/git_ui/src/review_host.rs
+index a4c5a8ddbd..ff9798112a 100644
+--- a/crates/git_ui/src/review_host.rs
++++ b/crates/git_ui/src/review_host.rs
+@@ -1,5 +1,7 @@
+-//! The review's calls to its host and to the model, through the changewalk
+-//! CLI. Zed finds the installed binary independently of the review file.
++//! The review's calls to its host, and to the model for its drafts,
++//! through the changewalk CLI. Zed finds the installed binary independently
++//! of the review file. The reading order is not asked of the CLI: Zed makes
++//! it itself (`review_guide.rs`).
+ 
+ use anyhow::{Context as _, Result, anyhow, bail};
+ use futures::{
+@@ -12,7 +14,8 @@ use std::path::{Path, PathBuf};
+ use util::command::{Stdio, new_command};
+ 
+ /// The hand-off schemas this build reads.
+-const KNOWN_SCHEMAS: &[u64] = &[1];
++/// Schema 1 also carried a `review` the CLI made; it is not read.
++const KNOWN_SCHEMAS: &[u64] = &[1, 2];
+ 
+ /// A review comment resolved to a path and lines of its file.
+ #[derive(Clone, Debug, PartialEq)]
+@@ -226,13 +229,10 @@ pub fn upload_key(link: &str, project_url: Option<&str>) -> Option<String> {
+     path.starts_with(UPLOADS).then(|| path.to_string())
+ }
+ 
+-/// A hand-off read back: the change, the CLI to call about it, and the
+-/// reading order the CLI already had, when it had one.
++/// A hand-off read back: the change, and the CLI to call about it.
+ pub struct Handoff {
+     pub merge_request: MergeRequest,
+     pub engine: Engine,
+-    /// `{"order": […]}`, as `changewalk review` gives it.
+-    pub review: Option<Value>,
+ }
+ 
+ /// Reads the hand-off at `file`, refusing a schema this build does not
+@@ -261,11 +261,6 @@ fn parse_handoff(text: &str, file: &Path, work_dir: PathBuf) -> Result<Handoff>
+                 .join(", ")
+         ),
+     }
+-    let review = value
+-        .get("review")
+-        // Older guides used fragments from the MR description; regenerate them.
+-        .filter(|review| review.get("guide_version").and_then(Value::as_u64) == Some(1))
+-        .cloned();
+     let merge_request: MergeRequest =
+         serde_json::from_value(value).context("the hand-off is not the expected JSON")?;
+     Ok(Handoff {
+@@ -274,7 +269,6 @@ fn parse_handoff(text: &str, file: &Path, work_dir: PathBuf) -> Result<Handoff>
+             handoff: file.to_path_buf(),
+             work_dir,
+         },
+-        review,
+     })
+ }
+ 
+@@ -533,16 +527,6 @@ impl Engine {
+             .trim()
+             .to_string())
+     }
+-
+-    /// The reading order, made by the model now: the order arrives first as
+-    /// `{"order": …}`, then each file's notes as `{"notes": …}`, both on
+-    /// `steps`. Returns the whole review, `{"order": …}`, or None.
+-    pub async fn review(self, steps: UnboundedSender<Value>) -> Result<Option<Value>> {
+-        let reply = self
+-            .stream(&["review"], Value::Null, "review", steps)
+-            .await?;
+-        Ok(Some(reply["review"].clone()).filter(|review| !review.is_null()))
+-    }
+ }
+ 
+ /// `reply`, or the CLI's `{"error": {message, hint}}` as an error.
+@@ -711,37 +695,23 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn a_hand_off_carries_its_review() {
++    fn a_hand_off_names_its_change_and_any_review_in_it_is_not_read() {
++        // Schema 1 carried a reading order; Zed makes its own.
+         let text = json!({"schema": 1, "cli": "/usr/local/bin/changewalk", "iid": 7,
+-            "web_url": "https://gitlab.example/group/project/-/merge_requests/7", "title": "A change",
++            "web_url": "https://gitlab.example/g/p/-/merge_requests/7",
+             "review": {"guide_version": 1, "order": [{"path": "a.rs", "reason": "first", "notes": []}]}})
+         .to_string();
+         let handoff =
+             parse_handoff(&text, Path::new("/tmp/changewalk/7.json"), "/clone".into()).unwrap();
+         assert_eq!(handoff.merge_request.iid, 7);
+-        assert_eq!(handoff.review.unwrap()["order"][0]["path"], json!("a.rs"));
+-
+-        let none =
+-            json!({"schema": 1, "cli": "/c", "iid": 7, "web_url": "", "review": null}).to_string();
+-        assert!(
+-            parse_handoff(&none, Path::new("/h"), "/c".into())
+-                .unwrap()
+-                .review
+-                .is_none()
++        assert_eq!(
++            handoff.engine.handoff,
++            PathBuf::from("/tmp/changewalk/7.json")
+         );
+-    }
+ 
+-    #[test]
+-    fn old_guides_are_regenerated_without_losing_the_review_target() {
+-        let text = json!({"schema": 1, "cli": "/usr/local/bin/changewalk", "iid": 7,
+-            "web_url": "https://gitlab.example/group/project/-/merge_requests/7",
+-            "review": {"order": [{"path": "a.rs", "reason": "read_state", "notes": []}]}})
+-        .to_string();
+-        let handoff = parse_handoff(&text, Path::new("/tmp/7.json"), "/clone".into())
+-            .expect("the review target remains valid");
+-        assert_eq!(handoff.merge_request.iid, 7);
+-        assert!(handoff.review.is_none());
+-        assert_eq!(handoff.engine.handoff, PathBuf::from("/tmp/7.json"));
++        let newer = json!({"schema": 2, "cli": "/c", "iid": 8, "web_url": ""}).to_string();
++        let handoff = parse_handoff(&newer, Path::new("/h"), "/c".into()).unwrap();
++        assert_eq!(handoff.merge_request.iid, 8);
+     }
+ 
+     #[test]
+@@ -749,13 +719,13 @@ mod tests {
+         let old = parse_handoff(r#"{"iid": 1, "web_url": ""}"#, Path::new("/h"), "/c".into());
+         assert!(format!("{:#}", old.err().unwrap()).contains("older changewalk CLI"));
+         let new = parse_handoff(
+-            r#"{"schema": 2, "iid": 1, "web_url": ""}"#,
++            r#"{"schema": 3, "iid": 1, "web_url": ""}"#,
+             Path::new("/h"),
+             "/c".into(),
+         );
+         let error = format!("{:#}", new.err().unwrap());
+         assert!(
+-            error.contains("schema 2") && error.contains("Rebuild"),
++            error.contains("schema 3") && error.contains("Rebuild"),
+             "{error}"
+         );
+         let local = parse_handoff(
+diff --git a/crates/git_ui/src/review_order.rs b/crates/git_ui/src/review_order.rs
+index 6033f1d3bb..b7e5c9b692 100644
+--- a/crates/git_ui/src/review_order.rs
++++ b/crates/git_ui/src/review_order.rs
+@@ -1,10 +1,12 @@
+ //! The order to read the files of a diff in, with the reason for each
+-//! file's place and a few guiding notes, as the changewalk CLI writes it.
++//! file's place and a few guiding notes, as the changewalk guide crate
++//! gives it.
+ //!
+ //! The diff multibuffer sorts its excerpts by this order when one is set,
+ //! and shows each file's reason above its first excerpt and each note above
+-//! the lines it describes. The CLI makes the order and keeps its prompts,
+-//! parsing, and cache; this module only reads its JSON.
++//! the lines it describes. The guide crate makes the order and keeps its
++//! prompts, parsing, and cache name (see `review_guide.rs`); this module
++//! only reads its JSON.
+ 
+ use collections::HashMap;
+ use git::repository::RepoPath;
+@@ -122,8 +124,8 @@ fn notes_from(notes: Vec<WireNote>) -> Vec<ReviewNote> {
+ }
+ 
+ impl ReviewOrder {
+-    /// The order in `{"order": [...]}`, as the hand-off's `review` and
+-    /// `changewalk review` give it. None when it names no file.
++    /// The order in `{"order": [...]}`, as the guide gives it, whole or as
++    /// its first step. None when it names no file.
+     pub fn from_json(review: &Value) -> Option<Self> {
+         let entries: Vec<WireEntry> = serde_json::from_value(review.get("order")?.clone()).ok()?;
+         let order = Self::new(entries.into_iter().filter_map(|entry| {
+@@ -138,7 +140,7 @@ impl ReviewOrder {
+ }
+ 
+ /// One file's notes from a `{"notes": {"path": ..., "notes": [...]}}` step
+-/// of `changewalk review --stream`.
++/// of the guide.
+ pub fn file_notes_from_json(step: &Value) -> Option<(RepoPath, Vec<ReviewNote>)> {
+     let entry: WireEntry = serde_json::from_value(step.get("notes")?.clone()).ok()?;
+     Some((RepoPath::new(&entry.path).ok()?, notes_from(entry.notes)))
+@@ -247,7 +249,7 @@ mod tests {
+     use serde_json::json;
+ 
+     #[test]
+-    fn an_order_and_its_streamed_notes_read_from_the_clis_json() {
++    fn an_order_and_its_streamed_notes_read_from_the_guides_json() {
+         let order = ReviewOrder::from_json(&json!({"order": [
+             {"path": "src/b.rs", "reason": "the caller", "notes": [{"line": 3, "text": "starts here"}]},
+             {"path": "src/a.rs", "reason": "the callee", "notes": []},
+-- 
+2.54.0 (Apple Git-157)
+
