@@ -99,7 +99,14 @@ impl Ide {
                 "/Applications/Visual Studio Code.app",
                 "~/Applications/Visual Studio Code.app",
             ],
-            Ide::Cursor => &["/Applications/Cursor.app", "~/Applications/Cursor.app"],
+            // Cursor 3.34 installs as `Grok Build.app`; earlier ones as
+            // `Cursor.app`. It is the same editor, with the same scheme.
+            Ide::Cursor => &[
+                "/Applications/Grok Build.app",
+                "~/Applications/Grok Build.app",
+                "~/Applications/Cursor.app",
+                "/Applications/Cursor.app",
+            ],
         }
     }
 
@@ -184,9 +191,14 @@ impl Config {
         Ok(())
     }
 
-    /// The app bundle to open a review in.
+    /// The app bundle to open a review in: the saved one while it is
+    /// there, else where the editor usually is. A saved app can be gone:
+    /// renamed by an update, or never installed where it was assumed.
     pub fn app(&self) -> PathBuf {
-        self.app.clone().unwrap_or_else(|| self.ide.default_app())
+        match &self.app {
+            Some(app) if app.exists() => app.clone(),
+            _ => self.ide.default_app(),
+        }
     }
 }
 
@@ -266,6 +278,25 @@ mod tests {
         assert_eq!(Config::reset_at(&file).unwrap(), None);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A saved app that is not there gives way to where the editor usually
+    /// is, and Cursor is found under the name its installer now gives it.
+    #[test]
+    fn a_saved_app_that_is_gone_is_not_opened() {
+        let here = std::env::temp_dir();
+        let saved = |app: PathBuf| Config {
+            ide: Ide::Cursor,
+            app: Some(app),
+            ..Config::default()
+        };
+        assert_eq!(saved(here.clone()).app(), here);
+        let gone = here.join("no-such-editor.app");
+        assert_eq!(saved(gone).app(), Ide::Cursor.default_app());
+        let candidates = Ide::Cursor.app_candidates();
+        assert!(candidates.contains(&"/Applications/Grok Build.app"));
+        // With no Cursor at all, the error names its usual place.
+        assert_eq!(candidates.last(), Some(&"/Applications/Cursor.app"));
     }
 
     /// changewalk's own Zed is looked for first, and reviews go to its own

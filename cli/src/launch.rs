@@ -25,6 +25,14 @@ pub struct Launched {
 /// the launch URL and whether the model key is passed differ, which [`Ide`]
 /// answers.
 pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launched> {
+    // Said before any branch is checked out for an editor that cannot open.
+    if !app.exists() {
+        bail!(
+            "{} is not at {}; start changewalk with --app <its app bundle>",
+            ide.name(),
+            app.display()
+        );
+    }
     let (merge_request, warning) = if merge_request.local {
         prepare_local(merge_request)?
     } else {
@@ -50,14 +58,22 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launch
     {
         open.arg("--env").arg(format!("ANTHROPIC_API_KEY={value}"));
     }
-    let status = open
+    // Its output is taken: written to the terminal, it would draw over the
+    // list.
+    let opened = open
         .arg("-a")
         .arg(app)
         .arg(&url)
-        .status()
+        .output()
         .context("running open")?;
-    if !status.success() {
-        bail!("could not open {}", app.display());
+    if !opened.status.success() {
+        let stderr = String::from_utf8_lossy(&opened.stderr);
+        let why = stderr.lines().find(|line| !line.trim().is_empty());
+        bail!(
+            "could not open {}: {}",
+            app.display(),
+            why.map_or("open gave no reason", str::trim)
+        );
     }
     let mut message = if merge_request.local {
         format!("opened {} in {}", merge_request.source_branch, ide.name())
