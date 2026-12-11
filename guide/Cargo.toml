@@ -1,0 +1,22 @@
+[package]
+name = "changewalk-guide"
+version = "0.2.0"
+edition = "2024"
+description = "The reading order and notes of a diff: one implementation for every changewalk editor"
+license = "MIT"
+repository = "https://github.com/changewalk/changewalk"
+publish = false
+
+# rlib for Zed and the CLI; cdylib for the WebAssembly build the VS Code and
+# Cursor extension loads. No dependency may need a host import in wasm.
+[lib]
+name = "changewalk_guide"
+crate-type = ["rlib", "cdylib"]
+
+# Empty on purpose: the crate is also compiled inside Zed's workspace, and
+# must not take that workspace's lints.
+[lints]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

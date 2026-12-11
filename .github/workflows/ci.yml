@@ -15,10 +15,11 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # Stage 1: the CLI. The editors are thin clients the CLI feeds, so nothing
-  # downstream is worth running until the CLI itself is sound.
+  # Stage 1: the Rust workspace: the CLI, and the guide crate (the reading
+  # order), which Zed compiles in and the extension loads as WebAssembly.
+  # Nothing downstream is worth running until these are sound.
   cli:
-    name: CLI — format, lint, test
+    name: CLI and guide — format, lint, test
     runs-on: ubuntu-latest
     steps:
       - name: Check out the code

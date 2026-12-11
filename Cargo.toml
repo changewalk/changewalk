@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli"]
+members = ["cli", "guide"]
 resolver = "2"
 
 [profile.release]
