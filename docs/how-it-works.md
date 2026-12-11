@@ -9,9 +9,15 @@ list changes from glab/gh or a token
 fetch, check the branch out
 write hand-off JSON to the temp dir ──────► reads the file
 open <scheme>://…/review?repo&base&mr ────► opens the branch diff against base
+                                            asks the model for the order and notes
                                             shows order, notes, description
-                                            reads threads through glab / gh
+                                            reads threads through the CLI
 ```
+
+The CLI opens the editor. The editor makes the reading order itself, so the
+last four lines also work with no CLI: open the branch diff in Zed
+(`git: branch diff`), or run **changewalk: Review this branch** in VS Code or
+Cursor.
 
 ## The hand-off
 
@@ -35,21 +41,29 @@ The JSON uses GitLab's shape for both hosts. A pull request fills the same
 fields: its number goes in `iid`, and its source and target branches go in the
 branch fields. A `forge` field tells the editor which host to ask.
 
-The hand-off carries a `schema` field (the format version, now `1`), the `cli`
-path of the changewalk binary so the editor can call back into the engine, and
-an `ack` file the editor touches once it has opened the review. An editor
-refuses a `schema` it does not know, and says which side to update.
+The hand-off carries a `schema` field (the format version, now `2`) and the
+`cli` path of the changewalk binary. The URL names an `ack` file the editor
+touches once it has opened the review. An editor refuses a `schema` it does
+not know, and says which side to update.
 
-The reading order and notes go in the `review` field. Every editor reads them
-from the hand-off; an editor that runs no review of its own (VS Code, Cursor)
-has them made then, from the order cache or the model, so it never calls a
-model directly. **Zed** reads the `review` too, and when there is none it asks
-the engine (`changewalk review`) — it no longer reaches the model or the host
-itself. The CLI warms the cache on a refresh, so the order shows at once.
+## The reading order
 
-A **local branch** has no number. Zed asks the host about a change by its
-number, so Zed gets no hand-off file for one: only `repo` and `base`. VS Code
-and Cursor get the file, marked `"local": true`, and do not ask the host.
+Each editor asks the model for the reading order and notes, and caches them.
+The logic is one crate, `guide/`: Zed compiles it in, and the VS Code and
+Cursor extension loads it as WebAssembly. See
+[design/guide.md](design/guide.md).
+
+```
+guide/ crate ──► says: run git …, ask the model …, read the cache …
+     ▲                         │
+     └── editor reports back ◄─┘      (Zed: review_guide.rs · extension: guide.ts)
+```
+
+The model gets the change's title and description from the hand-off. With no
+hand-off it gets the diff alone.
+
+A **local branch** has no number. Its hand-off is marked `"local": true`, and
+the editors do not ask the host about it.
 
 ## Reading each host
 
@@ -72,5 +86,5 @@ A GitHub Enterprise host is reached at `https://<host>/api/v3`.
 | Part | GitLab | GitHub |
 | --- | --- | --- |
 | CLI | `glab`'s token, or `GITLAB_TOKEN` | `gh`'s token, or `GITHUB_TOKEN` / `GH_TOKEN` |
-| VS Code / Cursor extension | `glab` | `gh` |
-| Zed patches | `glab` | none |
+| VS Code / Cursor extension | through the CLI | through the CLI |
+| Zed patches | through the CLI | through the CLI |

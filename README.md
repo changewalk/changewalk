@@ -20,6 +20,10 @@ changewalk lists the merge and pull requests you review in your terminal. Pick
 one, and its diff opens in your editor in a suggested reading order, with notes
 and the description beside the files.
 
+The editor makes the reading order itself. So you can also open a branch
+straight in the editor, with no list: `git: branch diff` in changewalk's Zed,
+or **changewalk: Review this branch** in VS Code and Cursor.
+
 ## Install
 
 ```sh
@@ -82,15 +86,16 @@ no change on the host, so it has no threads or verdicts in any editor.
   `GITLAB_TOKEN`, or `GITHUB_TOKEN` / `GH_TOKEN`, but the editors use `glab`
   and `gh`.
 - **Model access (optional).** For the reading order and notes: an
-  `ANTHROPIC_API_KEY`, or the `claude` command (Claude Code) signed in. Without
-  either, the diff still opens, without a suggested order or notes.
+  `ANTHROPIC_API_KEY`, or the `claude` command (Claude Code) signed in. The
+  editor asks the model. Without either, the diff still opens, without a
+  suggested order or notes.
 
 ## Docs
 
 - [Usage](docs/usage.md): keys, list columns, how a refresh works
 - [Local branches](docs/local-branches.md): review your own work before you push a change
 - [Configuration](docs/configuration.md): config file, environment variables, reset
-- [How it works](docs/how-it-works.md): the hand-off to the editor, and how each host is read
+- [How it works](docs/how-it-works.md): the hand-off to the editor, the reading order, and how each host is read
 - [Zed](docs/zed.md): build Zed with the review patches
 - [Troubleshooting](docs/troubleshooting.md): common failures and fixes
 - [Contributing](CONTRIBUTING.md)

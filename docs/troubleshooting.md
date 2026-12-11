@@ -48,8 +48,12 @@ run.
 - **Zed was already running.** A running Zed keeps the environment it started
   with, so it does not get the key. Quit Zed, then open the review again. Or
   save a key in Zed's agent settings.
-- **The branch was not fetched.** Press `r` to refresh. The order needs the
-  branch's commits in the clone.
+- **VS Code or Cursor does not see the key or `claude`.** The extension reads
+  the editor's environment. Start the editor again after you change your
+  shell profile. Check that `changewalk.readingOrder` is on.
+- **An old editor build.** An extension or a Zed from before the editors made
+  the order refuses the hand-off and says so. Update the extension, or run
+  `script/build-zed.sh` again.
 
 ## The question thread in Zed does not answer
 

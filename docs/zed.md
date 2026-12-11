@@ -42,7 +42,9 @@ This script:
 2. Clones upstream Zed at that ref into `~/.cache/changewalk/zed-build`
    (`ZED_BUILD_DIR` changes it). Later runs use the clone again.
 3. Applies the patches with `git am`.
-4. Runs Zed's bundler. On macOS this is `script/bundle-mac -i` (patch 0004 adds
+4. Copies `guide/` (the reading-order crate) into the tree as
+   `crates/changewalk_guide`. Patch 0020 refers to it.
+5. Runs Zed's bundler. On macOS this is `script/bundle-mac -i` (patch 0004 adds
    the `-i` mode). Patch 0015 makes it install as `Zed changewalk.app` in
    `~/Applications`, a separate app beside stock Zed, rather than over it.
 
@@ -59,12 +61,15 @@ The scripts also build on Linux and FreeBSD (`bundle-linux`,
 
 ## Model access in Zed
 
-The reading order and notes come from the changewalk CLI: Zed reads them from
-the hand-off, and when there are none it asks `changewalk review`, which
-reaches the model. The model is reached the same way as on the command line —
+Zed asks the model for the reading order and notes itself, when a branch diff
+opens: from the changewalk CLI, or with the `git: branch diff` action and no
+CLI. The model is reached the same way as on the command line —
 `ANTHROPIC_API_KEY`, else the `claude` command (Claude Code) signed in.
 changewalk passes `ANTHROPIC_API_KEY` through when it starts Zed; a Zed that is
 already running keeps the environment it started with.
+
+The logic is the `guide/` crate of this repository, which the build script
+copies into the Zed tree. See [design/guide.md](design/guide.md).
 
 The question thread then needs the Claude agent. Add it in Zed's agent panel,
 or put this in Zed's settings:

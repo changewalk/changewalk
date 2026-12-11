@@ -1,13 +1,15 @@
 # The engine boundary
 
-The `changewalk` binary is the one engine. Editors render what it gives them
-and call it for everything that touches a host, a model, or the review cache.
+The `changewalk` binary is the engine for the host. Editors call it for
+everything that touches GitLab or GitHub, and for the reply and summary
+drafts. The reading order is not the engine's: each editor makes it itself,
+from one shared crate. See [guide.md](guide.md).
 
 ```
-                 hand-off v1 (file)                        changewalk <subcommand> --json [--stream]
+                 hand-off (file)                           changewalk <subcommand> --json [--stream]
 changewalk TUI ─────────────────────► Zed / VS Code / Cursor ──────────────────────────────────────► changewalk
-   │  writes: change + review                     render only                                          │
-   └─ GitLab + GitHub client, tokens, model access, prompts, review cache ◄────────────────────────────┘
+   │  writes: the change            reading order: guide crate, in the editor                          │
+   └─ GitLab + GitHub client, tokens, drafts' prompts ◄────────────────────────────────────────────────┘
 ```
 
 One place each for:
@@ -16,12 +18,13 @@ One place each for:
 | --- | --- |
 | Host auth (`GITLAB_TOKEN`, `GITHUB_TOKEN`/`GH_TOKEN`, else `glab`/`gh` login) | `cli/src/forge.rs` (`token_from_env_or_cli`) |
 | GitLab + GitHub review API (threads, replies, verdicts, uploads, placement) | `cli/src/engine/` |
-| Model access (`ANTHROPIC_API_KEY`, else the `claude` command), streaming | `cli/src/model.rs` |
-| Prompts, excerpts, parsing, review cache | `cli/src/warm.rs`, `cli/src/engine/ask.rs`, `cli/src/*_prompt.txt` |
+| Reading order and notes: prompts, git steps, parsing, cache name | `guide/` |
+| The rules of a model call (which model, the `claude` command line, the API request, reading the stream) | `guide/src/model.rs` |
+| The drafts' prompts (reply, general reply, summary) | `cli/src/engine/ask.rs`, `cli/src/*_prompt.txt` |
 
-No editor holds a prompt, a model call, a host client, or a cache key.
+No editor holds a prompt, a host client, or a cache key of its own.
 
-## Hand-off v1
+## The hand-off
 
 The CLI writes a new `$TMPDIR/changewalk/review-<pid>-<time>.json` for each
 launch, readable only by the user, so two open reviews never share one, and
@@ -31,7 +34,7 @@ and `vscode` or `cursor` for the extension.
 
 ```jsonc
 {
-  "schema": 1,                       // the version handshake, below
+  "schema": 2,                       // the version handshake, below
   "cli": "/opt/homebrew/bin/changewalk", // ignored: editors find the installed CLI themselves
   "iid": 42, "title": "…", "description": "…", "author": {"name": "…", "username": "…"},
   "source_branch": "feature", "target_branch": "main",
@@ -41,9 +44,7 @@ and `vscode` or `cursor` for the extension.
   "local": false,                    // a branch with no change on the host yet
   "diff_refs": {"base_sha": "…", "head_sha": "…", "start_sha": "…"},
   "review_base_sha": "…",            // the merge base the diff and the notes both use
-  "approved_by": [], "user_has_approved": false, "additions": 0, "deletions": 0,
-  "review": {"guide_version": 1, "order": [{"path": "src/a.rs", "reason": "…", "notes": [{"line": 3, "text": "…"}]}]}
-  // "review" is null when no order is cached and none was made
+  "approved_by": [], "user_has_approved": false, "additions": 0, "deletions": 0
 }
 ```
 
@@ -56,35 +57,31 @@ and refuses a hand-off whose `web_url` is not that change's page. A verdict
 names `diff_refs.head_sha`, and is refused when the checkout or the host has
 moved past it.
 
-`review` is in every hand-off, for every editor:
-
-- VS Code and Cursor: the CLI makes it at launch when a model is reachable.
-- Zed: the cached one only, so the launch does not wait for a model. When it
-  is null, Zed runs `changewalk review --stream` and draws the order, then
-  each file's notes, as they arrive.
+The hand-off has no reading order. The editor makes it, with the `title` and
+`description` from the hand-off in the prompts ([guide.md](guide.md)).
 
 When the CLI launches a Zed that is not running yet, it passes
-`ANTHROPIC_API_KEY` to it with `open --env`: Zed runs the CLI as a child, and
-a Zed started from the Dock has no shell environment. Nothing else is passed.
-
-`guide_version` identifies the guide generation rules. Zed regenerates guides
-from hand-offs without version 1, while keeping the review target. The CLI cache
-key includes this version and both prompts so changed instructions take effect.
-An author's reading list controls file order only; explanations come from the model.
-The comparison starts at the branch's merge base, as in the editor, so later
-changes on the target branch do not enter the prompts.
+`ANTHROPIC_API_KEY` to it with `open --env`: a Zed started from the Dock has
+no shell environment. Nothing else is passed. VS Code and Cursor read the
+shell's environment themselves.
 
 ### Version handshake
 
+- Schema 2 has no `review` field and no `review` subcommand. Schema 1 had
+  both: the CLI made the reading order.
 - An editor reads `schema` first. It accepts only the schemas it knows (now
-  `1`). Otherwise it refuses, and says which side to update:
+  `1` and `2`; it does not read a schema 1 `review`). Otherwise it refuses,
+  and says which side to update:
   - no `schema`: "This hand-off was written by an older changewalk CLI.
     Update the CLI, then open the review again."
   - a higher `schema`: "This hand-off uses schema N; this extension (or this
-    Zed) reads schema 1." VS Code says to update the extension; Zed says to
-    rebuild changewalk's Zed.
+    Zed) reads schema 1, 2." VS Code says to update the extension; Zed says
+    to rebuild changewalk's Zed.
 - The subcommands read the same file (`--handoff`) and refuse a schema they
-  do not know with error code `schema`.
+  do not know with error code `schema`. They read schema 1 too: the change in
+  it is the same.
+- An editor from before schema 2 refuses a schema 2 hand-off. That is on
+  purpose: it would ask for `changewalk review`, which is gone.
 - The editor calls the binary named in `cli`, which is the binary that
   wrote the hand-off. So the subcommand protocol and the hand-off always
   come from one version, and the hand-off's `schema` covers both. A breaking
@@ -111,7 +108,6 @@ Every engine subcommand:
 
 | Subcommand | stdin | stdout |
 | --- | --- | --- |
-| `review [--cached] [--stream]` | – | `{"review": {"guide_version": 1, "order": [...]} \| null}` (makes one with the model unless `--cached`) |
 | `threads` | – | `{"on_lines": [Thread], "on_change": [Thread]}` |
 | `standing` | – | `{"user_name": "Ada", "approved_by": ["Bo"], "user_has_approved": false, "reviewer_state": "unreviewed\|reviewed\|requested_changes\|approved"}` |
 | `issues` | – | `{"issues": [{"iid": 7, "title": "…", "web_url": "…", "description": "…"}]}` |
@@ -178,26 +174,19 @@ subcommands return empty results, and the write subcommands fail with code
 
 ### Streaming
 
-`review` and `ask` take `--stream`. stdout is then JSON lines, each written
-as soon as it is known, and the last line is the same document the
-subcommand gives without `--stream`, or the error JSON:
+`ask` takes `--stream`. stdout is then JSON lines, each written as soon as it
+is known, and the last line is the same document the subcommand gives
+without `--stream`, or the error JSON:
 
 ```
-$ changewalk review --handoff 42.json --stream
-{"guide_version":1,"order":[{"path":"b.rs","reason":"Retries failed requests up to three times.","notes":[]},{"path":"a.rs","reason":"…","notes":[]}]}
-{"notes":{"path":"a.rs","notes":[{"line":1,"text":"…"}]}}
-{"notes":{"path":"b.rs","notes":[{"line":4,"text":"…"}]}}
-{"review":{"guide_version":1,"order":[…every entry with its notes…]}}
-
 $ changewalk ask general-reply --handoff 42.json --stream < context.json
 {"delta":"Fair "}
 {"delta":"point."}
 {"text":"Fair point."}
 ```
 
-A reader takes each line, acts on `order`, `notes` or `delta`, and stops at
-the line holding `review` or `text` (done) or `error` (failed). A cached
-order streams nothing but the last line.
+A reader takes each line, acts on `delta`, and stops at the line holding
+`text` (done) or `error` (failed).
 
 ### Errors
 
@@ -224,21 +213,25 @@ order streams nothing but the last line.
 
 ## Model access
 
-One module, `cli/src/model.rs`:
+The rules are in `guide/src/model.rs`, for the editors' reading order and the
+CLI's drafts alike:
 
 - `ANTHROPIC_API_KEY` first, else the `claude` command (Claude Code) on the
   account it is signed in with.
 - `claude` is looked up on the PATH, then in `~/.local/bin`,
   `~/.claude/local`, `/opt/homebrew/bin`, and `/usr/local/bin`, because an
-  editor started from the Dock runs the CLI with a short PATH.
+  editor started from the Dock has a short PATH.
 - One default model, `claude-sonnet-5-5`. `CHANGEWALK_MODEL` overrides it;
-  `CHANGEWALK_ORDER_MODEL` and `CHANGEWALK_NOTES_MODEL` still override the
-  two review calls.
+  `CHANGEWALK_ORDER_MODEL` and `CHANGEWALK_NOTES_MODEL` override the two
+  calls of the reading order.
 - Every reply streams: the API's server-sent events, or `claude`'s
   `stream-json`. One timeout: a model that writes nothing for 180 s is
   given up.
 - A `claude` that fails says why from its stderr; "unknown option" adds a
   hint to run `claude update`, a sign-in problem a hint to sign in.
+
+Who runs the call differs: `cli/src/model.rs` for the drafts, each editor for
+the reading order.
 
 The engine subcommands also add those usual install directories to their
 own PATH, so `git`, `glab` and `gh` are found when an editor launched from
@@ -247,44 +240,32 @@ the Dock runs them.
 ## VS Code and Cursor
 
 The extension's `ReviewBackend` (`editors/vscode/src/backend.ts`) is one
-class that runs `<hand-off cli> <subcommand> --handoff <file> --json`
+class that runs `<installed cli> <subcommand> --handoff <file> --json`
 (`engine.ts`). It keeps what is rendering: the diff, the comment threads,
-the description panel, and the picture cache on disk.
+the description panel, and the picture cache on disk. `guide.ts` makes the
+reading order.
+
+**changewalk: Review this branch** opens the checked-out branch with no CLI
+and no hand-off: its diff against the default branch, as a local branch.
 
 ## Zed
 
-Zed is changewalk's own app ("Zed changewalk.app", scheme `zed-changewalk`,
-patch 0015). Patch 0014 makes it a view of the engine:
+Zed is changewalk's own app (scheme `zed-changewalk`, patch 0015):
 
-- It reads the hand-off (refusing an unknown `schema`), keeps the `cli` it
-  names, and applies `review` once the diff's files have loaded. With no
-  `review`, it runs `changewalk review --stream`: the order lands first,
-  then each file's notes as the model writes them.
+- It reads the hand-off (refusing an unknown `schema`) and shows the change.
 - Every host call runs the CLI: `threads`, `standing`, `issues`, `reply`,
   `resolve`, `edit-note`, `start-thread`, `comment`, `post`, `approve`,
   `request-changes`, `uploads`, `upload`. So GitHub pull requests can be
-  reviewed in Zed too. `crates/git_ui/src/gitlab_review.rs` became
-  `review_host.rs`, a client of the CLI.
+  reviewed in Zed too (`crates/git_ui/src/review_host.rs`).
 - The reply, general reply and summary drafts run `changewalk ask --stream`
   and fill their boxes as the model writes.
+- The reading order is made in Zed (`review_guide.rs`, patch 0020): the order
+  lands first, then each file's notes as the model writes them. The branch
+  diff action (`git: branch diff`) asks for one too, with no CLI.
 - Its `git/review` URL handler writes the `ack` file.
 
-What it removed from the earlier patches: the five prompt files and their
-builders, the excerpts and parsing in `review_order.rs` (which keeps only
-the order types, reading the CLI's JSON, and the note links), the order
-cache in `review_cache.rs` (which keeps the last-reviewed commit and the
-picture cache), patch 0013's `review_model.rs` (Zed's own providers and the
-`claude` command), `glab`, comment placement, and the upload parsing.
-Patch 0013's change to the agent panel stays: it is Zed's own chat agent,
-not the review.
+## The guide cache
 
-The series is 15 patches: 0001–0013 as before, 0014 the engine change,
-0015 the separate app. Folding 0014 into the earlier patches would shrink
-the series but touches every one of them; it is left as one patch on top.
-
-## The review cache
-
-The CLI caches each reading order at
-`<user cache dir>/changewalk/review/order-<sha1(work_dir\nbase\nhead)>.json`,
-beside its other caches, so `changewalk --reset-cache` clears it too. No
-editor reads it.
+The editors cache each guide in the CLI's cache directory, at
+`<user cache dir>/changewalk/review/guide-<hash>.json`, so
+`changewalk --reset-cache` clears it too. See [guide.md](guide.md#the-cache).

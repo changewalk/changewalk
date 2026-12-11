@@ -34,7 +34,24 @@ with `cargo test -- --ignored` when `gh` and `claude` are signed in.
 
 To use your build: `ln -s "$PWD/target/release/changewalk" ~/.local/bin/changewalk`.
 
+### The guide crate
+
+`guide/` makes the reading order and notes. It is the one implementation for
+every editor: Zed compiles it in, and the extension loads it as WebAssembly.
+It does no input or output, so its tests run a whole guide with a scripted
+editor. See [docs/design/guide.md](docs/design/guide.md).
+
+```sh
+cargo test -p changewalk-guide
+```
+
+To change a prompt or a rule of the reading order, change it here. Then build
+the extension and Zed again; neither has a copy to update.
+
 ### VS Code and Cursor extension
+
+The build compiles `guide/` to WebAssembly, so it needs the target once:
+`rustup target add wasm32-unknown-unknown`.
 
 ```sh
 cd editors/vscode
@@ -76,6 +93,10 @@ them:
 > build tree to the ref and apply the patches again. Export your changes (step
 > 3) before you run them, or the changes are lost.
 
+`crates/changewalk_guide` in the tree is a copy of `guide/` that
+`script/build-zed.sh` makes. It is not in a patch: do not commit it in the
+tree, and change `guide/` here instead.
+
 To move onto a newer Zed:
 
 ```sh
@@ -91,8 +112,8 @@ CI checks the patches against the newest Zed release on each run. When it goes
 red with no change here, Zed has published a release that conflicts. Run
 `script/sync-zed.sh` against that release.
 
-Keep the patch series small. Put logic in the CLI, not in Zed or the extension,
-when you can.
+Keep the patch series small. Put logic in the CLI, or in `guide/` for the
+reading order, not in Zed or the extension, when you can.
 
 ## Style
 

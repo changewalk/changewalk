@@ -68,9 +68,6 @@ A refresh updates the screen in stages:
    has not updated since the last refresh is not asked about again.
 3. **Line counts.** From the clone, after `git fetch --prune origin`. A fetch
    from the last two minutes is used again.
-4. **Reading order.** With model access, changewalk writes the reading order of
-   the top five changes you review to the cache. Opening one then shows its
-   order at once, in any editor. `CHANGEWALK_WARM_COUNT` changes the five.
 
 ## Open a change
 
@@ -82,7 +79,8 @@ A refresh updates the screen in stages:
 3. Makes a local branch from an earlier review follow the remote, also after a
    rebase, if it is only an old copy of the remote. A branch you committed on
    is left alone, and the footer tells you.
-4. Writes a hand-off file and opens the editor. See
+4. Writes a hand-off file and opens the editor. The editor then asks the
+   model for the reading order and notes. See
    [how-it-works.md](how-it-works.md).
 
 If the clone has uncommitted changes on another branch, changewalk stops and
