@@ -83,6 +83,43 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launch
     })
 }
 
+/// The file this process runs from, as it was on disk at the start.
+///
+/// The list stays open for hours, and an update replaces the file under it.
+/// The process then still runs the old code, while the editor calls the new
+/// CLI, so the two may no longer agree on the hand-off.
+pub struct OwnBinary {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+/// What tells one install of a file from the next: its inode, its size,
+/// and when it was written.
+type Stamp = (u64, u64, SystemTime);
+
+impl OwnBinary {
+    /// None when the process cannot say where it runs from.
+    pub fn at_start() -> Option<Self> {
+        Self::at(std::env::current_exe().ok()?)
+    }
+
+    pub(crate) fn at(path: PathBuf) -> Option<Self> {
+        let stamp = stamp(&path)?;
+        Some(Self { path, stamp })
+    }
+
+    /// Whether another file is now where this process started from.
+    pub fn replaced(&self) -> bool {
+        stamp(&self.path).is_some_and(|now| now != self.stamp)
+    }
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.ino(), metadata.len(), metadata.modified().ok()?))
+}
+
 /// How long an editor has to pick a review up: enough for a cold start.
 const ACK_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -650,6 +687,36 @@ mod tests {
             format!("{error:#}").contains("not checked out"),
             "{error:#}"
         );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A list left open across an update sees that its file was replaced,
+    /// whether the new one was moved into place or written over the old.
+    #[test]
+    fn a_replaced_binary_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("changewalk-binary-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("changewalk");
+        fs::write(&file, "old").unwrap();
+        let binary = OwnBinary::at(file.clone()).unwrap();
+        assert!(!binary.replaced());
+
+        let next = dir.join("changewalk.new");
+        fs::write(&next, "new").unwrap();
+        fs::rename(&next, &file).unwrap();
+        assert!(binary.replaced());
+
+        let binary = OwnBinary::at(file.clone()).unwrap();
+        assert!(!binary.replaced());
+        fs::write(&file, "newer").unwrap();
+        assert!(binary.replaced());
+
+        // Between the old file going and the new one landing, nothing is known.
+        fs::remove_file(&file).unwrap();
+        assert!(!binary.replaced());
+        assert!(OwnBinary::at(file).is_none());
 
         fs::remove_dir_all(&dir).ok();
     }

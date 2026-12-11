@@ -60,6 +60,9 @@ const REMOVED: Color = Color::Red;
 const LOCAL_HEADING: &str = "Local branches";
 /// Marks the merge request most recently opened in Zed.
 const OPENED_MARK: &str = "●";
+/// Shown in place of a launch once the CLI on disk is not this process.
+const STALE_BINARY: &str =
+    "changewalk was updated while this list was open; press q and start it again";
 /// Turns in the footer while a refresh runs; one frame per draw.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -103,6 +106,8 @@ struct Picker {
     show_help: bool,
     /// When the picker started, which paces the refresh spinner.
     started: Instant,
+    /// The file this process runs from, to notice an update that replaced it.
+    binary: Option<crate::launch::OwnBinary>,
 }
 
 /// Shows the list until the user quits. Enter opens the selected merge
@@ -146,6 +151,7 @@ pub fn run(
         notice,
         show_help: false,
         started: Instant::now(),
+        binary: crate::launch::OwnBinary::at_start(),
     };
     if nothing_cached {
         picker.refresh();
@@ -245,6 +251,15 @@ impl Picker {
     fn launch(&mut self) {
         if self.launching.is_some() {
             self.status = "still opening the last one; a fetch may be waiting on git".into();
+            return;
+        }
+        // This process is the old CLI; the editor would call the new one.
+        if self
+            .binary
+            .as_ref()
+            .is_some_and(crate::launch::OwnBinary::replaced)
+        {
+            self.status = STALE_BINARY.into();
             return;
         }
         let Some(merge_request) = self.items.get(self.selected).cloned() else {
@@ -1358,6 +1373,7 @@ mod tests {
             notice: None,
             show_help: false,
             started: Instant::now(),
+            binary: None,
         };
         let mut terminal = Terminal::new(TestBackend::new(130, 20)).unwrap();
         terminal.draw(|frame| picker.draw(frame)).unwrap();
@@ -1446,6 +1462,7 @@ mod tests {
             notice: None,
             show_help: true,
             started: Instant::now(),
+            binary: None,
         };
         // Tall enough that the open settings-and-keys panel is not truncated.
         let mut terminal = Terminal::new(TestBackend::new(130, 28)).unwrap();
@@ -1494,6 +1511,7 @@ mod tests {
             notice: None,
             show_help: false,
             started: Instant::now(),
+            binary: None,
         }
     }
 
@@ -1526,6 +1544,28 @@ mod tests {
             local: true,
             ..Default::default()
         }
+    }
+
+    /// Enter opens nothing once an update has replaced the CLI under the
+    /// list, and says to start it again.
+    #[test]
+    fn a_list_older_than_the_installed_cli_opens_nothing() {
+        let dir =
+            std::env::temp_dir().join(format!("changewalk-stale-list-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("changewalk");
+        std::fs::write(&file, "old").unwrap();
+        let mut picker = picker_of(vec![local("my-work")]);
+        picker.binary = crate::launch::OwnBinary::at(file.clone());
+        std::fs::write(&file, "newer").unwrap();
+
+        picker.launch();
+        assert_eq!(picker.status, STALE_BINARY);
+        assert!(picker.launching.is_none());
+        assert!(picker.last_opened.is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A local branch is listed by its name under `local`, as the user's
