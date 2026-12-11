@@ -32,18 +32,19 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launch
     };
     let merge_request = &merge_request;
 
-    let (mut query, no_review) = review_query(ide, merge_request)?;
+    let mut query = review_query(merge_request)?;
     let ack = Ack::new(ide)?;
     query.push(("ack", ack.file.to_string_lossy().into_owned()));
     let url = ide.review_url(&query);
 
     let mut open = Command::new("open");
-    // Zed runs `changewalk` as a child for the review and its drafts, and a
-    // Zed started from the Dock has no shell environment, so the model key
-    // reaches that child only by being passed here. A running app keeps the
-    // environment it started with, and `open` warns if asked to change it,
-    // so skip it then. VS Code and Cursor get the review made at launch.
-    if ide.runs_review_in_editor()
+    // Zed asks the model for the reading order, and runs `changewalk` as a
+    // child for the drafts. A Zed started from the Dock has no shell
+    // environment, so the model key reaches it only by being passed here. A
+    // running app keeps the environment it started with, and `open` warns
+    // if asked to change it, so skip it then. VS Code and Cursor read the
+    // shell's environment themselves.
+    if ide.needs_model_key_passed()
         && !editor_is_running(app, ide)
         && let Ok(value) = std::env::var("ANTHROPIC_API_KEY")
     {
@@ -73,7 +74,7 @@ pub fn open(ide: Ide, merge_request: &MergeRequest, app: &Path) -> Result<Launch
         ide == Ide::Zed && !merge_request.local && merge_request.forge == forge::Forge::Github;
     let zed_on_github = zed_on_github
         .then(|| "threads and verdicts are not yet available in Zed for GitHub".to_string());
-    for note in [warning, no_review, zed_on_github].into_iter().flatten() {
+    for note in [warning, zed_on_github].into_iter().flatten() {
         message.push_str(" · ");
         message.push_str(&note);
     }
@@ -192,14 +193,10 @@ impl Ack {
     }
 }
 
-/// The review URL's query, and why the editor gets no reading order when
-/// it was due one.
-type ReviewQuery = (Vec<(&'static str, String)>, Option<String>);
-
 /// What the review URL tells the editor: the clone to open, the base to
 /// diff against when it is not the default branch's merge base, and the
-/// file that holds the change.
-fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<ReviewQuery> {
+/// file that holds the change. The editor makes the reading order.
+fn review_query(merge_request: &MergeRequest) -> Result<Vec<(&'static str, String)>> {
     let mut query = vec![("repo", merge_request.repo.to_string_lossy().into_owned())];
     let mut change = merge_request.clone();
     // No merge base (unrelated histories) leaves the editor to pick its own.
@@ -207,11 +204,9 @@ fn review_query(ide: Ide, merge_request: &MergeRequest) -> Result<ReviewQuery> {
         change.review_base_sha = Some(base.clone());
         query.push(("base", base));
     }
-    let (review, no_review) =
-        crate::warm::review_for_hand_off(&change, !ide.runs_review_in_editor());
-    let file = write_merge_request_file(&change, review)?;
+    let file = write_merge_request_file(&change)?;
     query.push(("mr", file.to_string_lossy().into_owned()));
-    Ok((query, no_review))
+    Ok(query)
 }
 
 /// The change as the host has it now, with its branch checked out, and a
@@ -482,12 +477,8 @@ fn remote_was_at(repo: &Path, remote: &str, sha: &str) -> bool {
 /// the diff, which saves the editor two round trips to the host. See
 /// `docs/design/engine.md`. The change's shape is GitLab's, which is what
 /// the Zed fork reads; a pull request is written in the same shape. Beside
-/// it go the hand-off's `schema`, the `cli` the editor calls back, and the
-/// `review`, null when there is none.
-fn write_merge_request_file(
-    merge_request: &MergeRequest,
-    review: Option<serde_json::Value>,
-) -> Result<PathBuf> {
+/// it go the hand-off's `schema` and the `cli` the editor calls back.
+fn write_merge_request_file(merge_request: &MergeRequest) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join("changewalk");
     std::fs::create_dir_all(&dir).context("creating the temporary directory")?;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -498,17 +489,13 @@ fn write_merge_request_file(
         .create_new(true)
         .mode(0o600)
         .open(&file)?;
-    serde_json::to_writer(
-        output,
-        &crate::engine::handoff::to_value(merge_request, review)?,
-    )?;
+    serde_json::to_writer(output, &crate::engine::handoff::to_value(merge_request)?)?;
     Ok(file)
 }
 
 /// Whether the editor's app is already running, so a launch does not try to
-/// change the environment of a live process. Only Zed asks, and only Zed
-/// takes the model key, so the executable is Zed's; a new editor that runs
-/// the review itself would add its own executable name here.
+/// change the environment of a live process. Only Zed takes the model key
+/// (see [`Ide::needs_model_key_passed`]), so the executable is Zed's.
 fn editor_is_running(app: &Path, ide: Ide) -> bool {
     let executable = match ide {
         Ide::Zed => app.join("Contents/MacOS/zed"),
@@ -658,21 +645,11 @@ mod tests {
         assert_eq!(review_base(&prepared), None);
         assert_eq!(local_diff_size(&prepared), Some((1, 0)));
 
-        let keys = |ide| -> Vec<&str> {
-            review_query(ide, &prepared)
-                .unwrap()
-                .0
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect()
-        };
-        assert_eq!(keys(Ide::Zed), ["repo", "base", "mr"]);
-        assert_eq!(keys(Ide::VsCode), ["repo", "base", "mr"]);
-        let (query, _) = review_query(Ide::Cursor, &prepared).unwrap();
-        assert_ne!(
-            query[2].1,
-            review_query(Ide::Zed, &prepared).unwrap().0[2].1
-        );
+        let query = review_query(&prepared).unwrap();
+        let keys: Vec<&str> = query.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, ["repo", "base", "mr"]);
+        // Each launch has a hand-off of its own.
+        assert_ne!(query[2].1, review_query(&prepared).unwrap()[2].1);
         let written: MergeRequest =
             serde_json::from_str(&fs::read_to_string(&query[2].1).unwrap()).unwrap();
         assert!(written.local);

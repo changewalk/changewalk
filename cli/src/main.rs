@@ -13,7 +13,6 @@ mod local;
 mod model;
 mod onboarding;
 mod picker;
-mod warm;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
@@ -77,10 +76,6 @@ struct Args {
     /// Open this change in your editor straight away, without the list.
     #[arg(long, value_name = "NUMBER")]
     open: Option<u64>,
-
-    /// Write the Zed reading order for this change and exit.
-    #[arg(long, value_name = "NUMBER")]
-    warm: Option<u64>,
 
     /// Repositories to list changes from. Defaults to $CHANGEWALK_REPOS
     /// (colon separated), else the current directory.
@@ -151,26 +146,6 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .join(", ");
     let app = args.app.unwrap_or_else(|| config.app());
-    if let Some(iid) = args.warm {
-        let (project, merge_request) = projects
-            .iter()
-            .find_map(|project| {
-                forge::fetch_merge_request(project, iid)
-                    .ok()
-                    .map(|mr| (project, mr))
-            })
-            .with_context(|| format!("no change {iid} in the listed projects"))?;
-        let written = warm::warm_by_iid(project, &merge_request)?;
-        println!(
-            "{}",
-            if written {
-                "wrote the order"
-            } else {
-                "an order was already cached, or the branch is not fetched"
-            }
-        );
-        return Ok(());
-    }
     if let Some(iid) = args.open {
         let merge_request = cached
             .iter()

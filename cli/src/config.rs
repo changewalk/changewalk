@@ -65,9 +65,10 @@ impl Ide {
         }
     }
 
-    /// Zed draws the review as it streams in, calling the CLI as a child;
-    /// VS Code and Cursor are given the review made at launch.
-    pub fn runs_review_in_editor(self) -> bool {
+    /// Every editor asks the model itself. An app started from the Dock has
+    /// no shell environment; VS Code and Cursor read the shell's on their
+    /// own, and Zed does not, so its model key is passed at launch.
+    pub fn needs_model_key_passed(self) -> bool {
         matches!(self, Ide::Zed)
     }
 

@@ -148,6 +148,7 @@ name = "changewalk"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "changewalk-guide",
  "chrono",
  "clap",
  "crossterm",

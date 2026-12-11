@@ -1,6 +1,6 @@
 //! The hand-off file: the change the CLI hands an editor, with the version
-//! of its shape, the binary to call back, and the review. Written at launch
-//! and read back by every engine subcommand.
+//! of its shape and the binary to call back. Written at launch and read
+//! back by every engine subcommand.
 
 use super::{Code, Failure};
 use crate::forge::{Forge, MergeRequest, Project};
@@ -10,16 +10,20 @@ use std::path::{Path, PathBuf};
 
 /// The hand-off's version. A breaking change to the hand-off or to the
 /// subcommands' JSON bumps it; editors refuse a schema they do not know.
-pub const SCHEMA: u64 = 1;
+/// Schema 2 has no `review` and no `review` subcommand: the editor makes
+/// the reading order itself.
+pub const SCHEMA: u64 = 2;
 
-/// The hand-off as JSON: the change's own fields, then `schema`, `cli`,
-/// and `review` (null when there is none).
-pub fn to_value(merge_request: &MergeRequest, review: Option<Value>) -> Result<Value> {
+/// The schemas the subcommands read. A schema 1 hand-off has the same
+/// change in it, so a list left open across the update still works.
+const READ_SCHEMAS: [u64; 2] = [1, SCHEMA];
+
+/// The hand-off as JSON: the change's own fields, then `schema` and `cli`.
+pub fn to_value(merge_request: &MergeRequest) -> Result<Value> {
     let mut value = serde_json::to_value(merge_request)?;
     if let Some(object) = value.as_object_mut() {
         object.insert("schema".into(), json!(SCHEMA));
         object.insert("cli".into(), json!(cli_path()));
-        object.insert("review".into(), review.unwrap_or(Value::Null));
     }
     Ok(value)
 }
@@ -91,7 +95,7 @@ impl Handoff {
 
 fn check_schema(value: &Value) -> Result<()> {
     match value.get("schema").and_then(Value::as_u64) {
-        Some(SCHEMA) => Ok(()),
+        Some(schema) if READ_SCHEMAS.contains(&schema) => Ok(()),
         None => Err(Failure::new(
             Code::Schema,
             "this hand-off has no schema; an older changewalk wrote it",
@@ -116,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_off_round_trips_with_its_schema_cli_and_review() {
+    fn a_hand_off_round_trips_with_its_schema_and_cli() {
         let merge_request = MergeRequest {
             iid: 42,
             title: "A change".into(),
@@ -125,14 +129,15 @@ mod tests {
             web_url: "https://gitlab.example/group/sub/project/-/merge_requests/42".into(),
             ..MergeRequest::default()
         };
-        let value = to_value(&merge_request, None).unwrap();
-        assert_eq!(value["schema"], json!(1));
+        let value = to_value(&merge_request).unwrap();
+        assert_eq!(value["schema"], json!(2));
         assert!(
             value["cli"]
                 .as_str()
                 .is_some_and(|cli| Path::new(cli).is_absolute())
         );
-        assert_eq!(value["review"], Value::Null);
+        // The reading order is the editor's to make.
+        assert_eq!(value.get("review"), None);
 
         let read = Handoff::parse(&value.to_string(), Some(Path::new("/clone"))).unwrap();
         assert_eq!(read.merge_request.iid, 42);
@@ -145,11 +150,16 @@ mod tests {
         assert_eq!(code_of(&old), Code::Schema);
         assert!(old.to_string().contains("older changewalk"), "{old}");
 
-        let new = Handoff::parse(r#"{"schema": 2, "iid": 1}"#, None)
+        let new = Handoff::parse(r#"{"schema": 3, "iid": 1}"#, None)
             .err()
             .unwrap();
         assert_eq!(code_of(&new), Code::Schema);
-        assert!(new.to_string().contains("schema 2"), "{new}");
+        assert!(new.to_string().contains("schema 3"), "{new}");
+
+        // A hand-off from before the editors made the order still reads.
+        let older = r#"{"schema": 1, "iid": 1, "title": "", "source_branch": "",
+            "target_branch": "", "web_url": "", "review": null}"#;
+        assert!(Handoff::parse(older, None).is_ok());
 
         let junk = Handoff::parse("not json", None).err().unwrap();
         assert_eq!(code_of(&junk), Code::Handoff);

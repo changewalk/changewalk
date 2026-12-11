@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write as _,
     os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -85,15 +85,6 @@ fn result(text: &str) -> String {
     format!("echo '{line}'")
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
-}
-
 #[test]
 fn ask_streams_each_piece_then_the_whole_text() {
     let scratch = Scratch::new("ask-stream");
@@ -104,7 +95,7 @@ fn ask_streams_each_piece_then_the_whole_text() {
         result("Fair point.")
     ));
     let handoff = scratch.handoff(
-        json!({"schema": 1, "iid": 1, "title": "t", "source_branch": "f",
+        json!({"schema": 2, "iid": 1, "title": "t", "source_branch": "f",
         "target_branch": "main", "web_url": "", "forge": "gitlab"}),
     );
     let context =
@@ -149,7 +140,7 @@ fn a_failed_stream_ends_with_the_error_json_and_the_claude_hint() {
     let scratch = Scratch::new("ask-fail");
     scratch.claude("cat > /dev/null\necho \"error: unknown option '--tools'\" >&2\nexit 1");
     let handoff = scratch.handoff(
-        json!({"schema": 1, "iid": 1, "title": "t", "source_branch": "f",
+        json!({"schema": 2, "iid": 1, "title": "t", "source_branch": "f",
         "target_branch": "main", "web_url": "", "forge": "gitlab"}),
     );
 
@@ -169,108 +160,4 @@ fn a_failed_stream_ends_with_the_error_json_and_the_claude_hint() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("unknown option '--tools'"), "{message}");
     assert!(message.contains("claude update"), "{message}");
-}
-
-/// The order comes first, then each file's notes as the model finishes
-/// them, then the whole review, which is cached for the next ask.
-#[test]
-fn review_streams_the_order_then_each_files_notes() {
-    let scratch = Scratch::new("review-stream");
-    let dir = &scratch.0;
-    let remote = dir.join("remote.git");
-    let clone = dir.join("clone");
-    fs::create_dir_all(&remote).unwrap();
-    git(&remote, &["init", "-q", "--bare", "-b", "main"]);
-    git(
-        dir,
-        &[
-            "clone",
-            "-q",
-            &format!("file://{}", remote.display()),
-            "clone",
-        ],
-    );
-    git(&clone, &["config", "user.email", "t@example.com"]);
-    git(&clone, &["config", "user.name", "Test"]);
-    git(&clone, &["checkout", "-q", "-b", "main"]);
-    fs::write(clone.join("base.txt"), "base\n").unwrap();
-    git(&clone, &["add", "."]);
-    git(&clone, &["commit", "-q", "-m", "base"]);
-    git(&clone, &["checkout", "-q", "-b", "feature"]);
-    fs::write(clone.join("a.rs"), "fn a() {}\n").unwrap();
-    fs::write(clone.join("b.rs"), "fn b() {}\n").unwrap();
-    git(&clone, &["add", "."]);
-    git(&clone, &["commit", "-q", "-m", "work"]);
-    git(&clone, &["checkout", "-q", "main"]);
-    fs::write(clone.join("unrelated.rs"), "fn unrelated() {}\n").unwrap();
-    git(&clone, &["add", "."]);
-    git(&clone, &["commit", "-q", "-m", "main advanced"]);
-    git(&clone, &["checkout", "-q", "feature"]);
-    git(&clone, &["push", "-q", "origin", "main", "feature"]);
-    git(&clone, &["remote", "set-head", "origin", "main"]);
-
-    // The order prompt and the notes prompt open differently.
-    let order = r#"[{"path": "a.rs", "reason": "Returns the current decision stage."}, {"path": "b.rs", "reason": "Reads the decision stage before starting a run."}]"#;
-    let notes_a = r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "A"}]},"#;
-    let notes_b = r#" {"path": "b.rs", "notes": [{"line": 1, "note": "B"}]}]"#;
-    scratch.claude(&format!(
-        "review_prompt=$(cat)\n\
-         if printf '%s' \"$review_prompt\" | grep -q 'unrelated.rs'; then exit 1; fi\n\
-         if printf '%s' \"$review_prompt\" | grep -q 'read a diff in the best order'; then\n{}\n{}\nelse\n{}\n{}\n{}\nfi",
-        delta(order),
-        result(order),
-        delta(notes_a),
-        delta(notes_b),
-        result(&format!("{notes_a}{notes_b}")),
-    ));
-    let handoff = scratch.handoff(
-        json!({"schema": 1, "iid": 3, "title": "Work", "source_branch": "feature",
-        "description": "**Review order:** `b.rs` (`read_state`) → `a.rs` (when a run reads again) → `missing.py` (metadata on each call).",
-        "target_branch": "main", "web_url": "", "forge": "gitlab", "repo": clone}),
-    );
-    let handoff = handoff.to_str().unwrap();
-
-    let (lines, code) = scratch.run(&["review", "--handoff", handoff, "--stream"], "");
-    assert_eq!(code, 0, "{lines:?}");
-    let paths = |order: &Value| -> Vec<String> {
-        order
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["path"].as_str().unwrap().to_string())
-            .collect()
-    };
-    assert_eq!(paths(&lines[0]["order"]), ["b.rs", "a.rs"]);
-    assert_eq!(lines[0]["guide_version"], json!(1));
-    assert_eq!(
-        lines[0]["order"][0]["reason"],
-        json!("Reads the decision stage before starting a run.")
-    );
-    assert_eq!(
-        lines[0]["order"][1]["reason"],
-        json!("Returns the current decision stage.")
-    );
-    assert_eq!(
-        lines[1],
-        json!({"notes": {"path": "a.rs", "notes": [{"line": 1, "text": "A"}]}})
-    );
-    assert_eq!(
-        lines[2],
-        json!({"notes": {"path": "b.rs", "notes": [{"line": 1, "text": "B"}]}})
-    );
-    let review = &lines[3]["review"]["order"];
-    assert_eq!(paths(review), ["b.rs", "a.rs"]);
-    assert_eq!(review[1]["notes"][0]["text"], json!("A"));
-
-    // Now cached: no model is needed, and nothing streams but the review.
-    scratch.claude("exit 1");
-    let (lines, code) = scratch.run(&["review", "--handoff", handoff, "--stream"], "");
-    assert_eq!(code, 0, "{lines:?}");
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["review"]["guide_version"], json!(1));
-    assert_eq!(
-        lines[0]["review"]["order"][0]["reason"],
-        json!("Reads the decision stage before starting a run.")
-    );
-    assert_eq!(paths(&lines[0]["review"]["order"]), ["b.rs", "a.rs"]);
 }

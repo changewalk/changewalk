@@ -2,9 +2,9 @@
 //! from or writes to its host or the model, each taking the hand-off file
 //! and answering in JSON. See `docs/design/engine.md`.
 //!
-//! The editors only render. Host auth, the GitLab and GitHub clients,
-//! comment placement, model access, prompts, and the review cache are all
-//! here, so no editor carries a copy.
+//! Host auth, the GitLab and GitHub clients, comment placement, and the
+//! reply and summary drafts are all here, so no editor carries a copy. The
+//! reading order is not: each editor makes it itself, from the guide crate.
 
 mod ask;
 mod github;
@@ -40,17 +40,6 @@ pub struct Target {
 /// The engine's subcommands, flattened into the CLI's own.
 #[derive(Subcommand, Clone, Debug)]
 pub enum Command {
-    /// The reading order and notes, made with the model when none is cached.
-    Review {
-        #[command(flatten)]
-        target: Target,
-        /// Only the cached order; never ask the model.
-        #[arg(long)]
-        cached: bool,
-        /// Write each step as a JSON line as it is made (see `docs/design/engine.md`).
-        #[arg(long)]
-        stream: bool,
-    },
     /// The threads on the change's lines and on the change itself.
     Threads {
         #[command(flatten)]
@@ -151,8 +140,7 @@ pub enum Command {
 impl Command {
     fn target(&self) -> &Target {
         match self {
-            Command::Review { target, .. }
-            | Command::Threads { target }
+            Command::Threads { target }
             | Command::Standing { target }
             | Command::Issues { target }
             | Command::Reply { target, .. }
@@ -246,10 +234,7 @@ pub fn error_json(error: &anyhow::Error) -> Value {
 pub fn main(command: Command) -> i32 {
     widen_path();
     // A stream is JSON lines, so each document is on one line.
-    let streaming = matches!(
-        command,
-        Command::Review { stream: true, .. } | Command::Ask { stream: true, .. }
-    );
+    let streaming = matches!(command, Command::Ask { stream: true, .. });
     let compact = command.target().json || streaming;
     let mut emit = |value: Value| {
         if streaming {
@@ -278,24 +263,6 @@ fn run(command: Command, emit: &mut dyn FnMut(Value)) -> Result<Value> {
     let target = command.target().clone();
     let handoff = Handoff::read(&target.handoff, target.repo.as_deref())?;
     match command {
-        Command::Review { cached, .. } => {
-            if !cached && crate::model::ModelAccess::find().is_none() {
-                // A cached order still answers without a model.
-                if let Some(review) = crate::warm::review(&handoff.merge_request, false)? {
-                    return Ok(json!({ "review": review }));
-                }
-                return Err(no_model().into());
-            }
-            let review = crate::warm::review_streaming(&handoff.merge_request, !cached, emit);
-            let review = if cached {
-                review?
-            } else {
-                review.map_err(|error| {
-                    error.context(Failure::new(Code::Model, "making the reading order"))
-                })?
-            };
-            Ok(json!({ "review": review }))
-        }
         Command::Ask { kind, .. } => {
             let context: Value = read_stdin()?;
             let text = ask::ask(kind, &context, &mut |delta| emit(json!({ "delta": delta })))?;
@@ -369,7 +336,7 @@ fn host_command(handoff: &Handoff, command: Command) -> Result<Value> {
                 })?;
             json!({ "path": out })
         }
-        Command::Review { .. } | Command::Ask { .. } => unreachable!("answered in run"),
+        Command::Ask { .. } => unreachable!("answered in run"),
     })
 }
 

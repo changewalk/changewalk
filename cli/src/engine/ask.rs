@@ -5,8 +5,8 @@
 
 use super::{Code, Failure, no_model};
 use crate::model::{self, ModelAccess};
-use crate::warm::{MAX_CONTEXT_BYTES, truncate_to_lines};
 use anyhow::Result;
+use changewalk_guide::{MAX_CONTEXT_BYTES, truncate_to_lines};
 use serde::Deserialize;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -63,13 +63,8 @@ pub fn ask(kind: Kind, context: &Value, on_text: &mut dyn FnMut(&str)) -> Result
         )
     })?;
     let access = ModelAccess::find().ok_or_else(no_model)?;
-    let text = model::ask_streaming(
-        &access,
-        &model::model_from(None),
-        &prompt(kind, &input),
-        on_text,
-    )
-    .map_err(|error| Failure::new(Code::Model, format!("{error:#}")))?;
+    let text = model::ask_streaming(&access, &model::model(), &prompt(kind, &input), on_text)
+        .map_err(|error| Failure::new(Code::Model, format!("{error:#}")))?;
     Ok(text.trim().to_string())
 }
 

@@ -1,9 +1,10 @@
-//! How changewalk reaches a model: the one place that finds a key or the
-//! `claude` command, picks the model, and asks. The reading order, its
-//! notes, and the editors' reply and summary drafts all come through here.
+//! How the CLI reaches a model, for the editors' reply and summary drafts:
+//! it finds a key or the `claude` command, and asks. Which model, the
+//! `claude` command line, the API request and the reading of each streamed
+//! reply are the guide crate's, which the editors use for the reading order.
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use serde::Deserialize;
+use anyhow::{Context as _, Result, anyhow};
+use changewalk_guide::model::{self as rules, ApiStream, ClaudeStream};
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
     path::{Path, PathBuf},
@@ -12,26 +13,19 @@ use std::{
     time::Duration,
 };
 
-/// The model every request uses unless `CHANGEWALK_MODEL`, or a more
-/// specific variable, names another.
-pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
-
 /// How long a model may write nothing before the request is given up.
-/// Replies stream, so a long one is fine as long as it keeps coming.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(rules::IDLE_SECS);
 
 /// Where the `claude` command is installed besides the PATH. An editor
 /// started from the Dock runs changewalk with a short PATH, so these are
 /// looked in too.
 pub fn usual_bin_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".claude/local"));
-    }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs
+    let home = dirs::home_dir();
+    let home = home.as_deref().and_then(Path::to_str);
+    rules::usual_bin_dirs(home)
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// How the model is reached.
@@ -69,18 +63,9 @@ pub fn find_claude() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// The model to use: `var` when set, else `CHANGEWALK_MODEL`, else
-/// [`DEFAULT_MODEL`].
-pub fn model_from(var: Option<&str>) -> String {
-    var.and_then(|var| std::env::var(var).ok())
-        .or_else(|| std::env::var("CHANGEWALK_MODEL").ok())
-        .filter(|model| !model.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
-}
-
-/// One question to the model, returning the text of its reply.
-pub fn ask(access: &ModelAccess, model: &str, prompt: &str) -> Result<String> {
-    ask_streaming(access, model, prompt, &mut |_| {})
+/// The model to use: `CHANGEWALK_MODEL` when set, else the default.
+pub fn model() -> String {
+    rules::model_from(None, std::env::var(rules::MODEL_VAR).ok().as_deref())
 }
 
 /// One question to the model, handing each piece of the reply to `on_text`
@@ -107,16 +92,8 @@ fn ask_claude_cli(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String> {
     let mut child = Command::new(claude)
-        .args(["--print", "--model", model])
-        .args(["--output-format", "stream-json", "--verbose"])
-        .arg("--include-partial-messages")
-        .args(["--tools", "", "--strict-mcp-config"])
-        .args(["--disable-slash-commands", "--no-session-persistence"])
-        .args([
-            "--system-prompt",
-            "Reply with what the message asks for and nothing else.",
-        ])
-        .env("MAX_THINKING_TOKENS", "0")
+        .args(rules::claude_args(model))
+        .envs(rules::CLAUDE_ENV)
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -152,142 +129,22 @@ fn ask_claude_cli(
             Ok(line) => match stream.push(&line, on_text) {
                 Ok(true) => break Ok(stream.text()),
                 Ok(false) => {}
-                Err(error) => break Err(error),
+                Err(error) => break Err(anyhow!(error)),
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 child.kill().ok();
                 break Err(anyhow!("asking {model} through claude: no reply in time"));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break Err(anyhow!(
-                    "claude gave no reply; run it in a terminal to check that it is signed in"
-                ));
+                break Err(anyhow!(rules::CLAUDE_SILENT));
             }
         }
     };
     child.wait().ok();
     let stderr = errors.join().unwrap_or_default();
     result
-        .map_err(|error| with_claude_stderr(error, &stderr))
+        .map_err(|error| anyhow!(rules::claude_failure(&error.to_string(), &stderr)))
         .with_context(|| format!("asking {model} through claude"))
-}
-
-/// The text so far of `claude --output-format stream-json`, read a line at
-/// a time.
-#[derive(Default)]
-struct ClaudeStream {
-    text: String,
-    /// The whole reply, from the closing line, for a `claude` that sent no
-    /// pieces as it went.
-    result: Option<String>,
-}
-
-impl ClaudeStream {
-    /// Reads one line. True when the reply is complete; an error the
-    /// command reports, or a reply cut short, is an error here.
-    fn push(&mut self, line: &str, on_text: &mut dyn FnMut(&str)) -> Result<bool> {
-        #[derive(Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        enum Line {
-            StreamEvent {
-                event: Event,
-            },
-            Result {
-                #[serde(default)]
-                is_error: bool,
-                #[serde(default)]
-                result: String,
-                #[serde(default)]
-                stop_reason: Option<String>,
-            },
-            #[serde(other)]
-            Other,
-        }
-        #[derive(Deserialize)]
-        struct Event {
-            #[serde(default)]
-            delta: Option<Delta>,
-        }
-        #[derive(Deserialize)]
-        struct Delta {
-            #[serde(default)]
-            text: Option<String>,
-        }
-
-        // A line that is not JSON is noise from a hook or a wrapper script.
-        let Ok(line) = serde_json::from_str::<Line>(line) else {
-            return Ok(false);
-        };
-        match line {
-            Line::StreamEvent { event } => {
-                if let Some(text) = event.delta.and_then(|delta| delta.text) {
-                    on_text(&text);
-                    self.text.push_str(&text);
-                }
-                Ok(false)
-            }
-            Line::Result {
-                is_error: true,
-                result,
-                ..
-            } => {
-                let message: String = result.chars().take(300).collect();
-                bail!("claude reported an error: {message}")
-            }
-            Line::Result {
-                stop_reason,
-                result,
-                ..
-            } => {
-                if stop_reason.as_deref() == Some("max_tokens") {
-                    bail!("the model ran out of tokens before finishing the list");
-                }
-                if self.text.is_empty() && !result.is_empty() {
-                    on_text(&result);
-                }
-                self.result = Some(result);
-                if self.text().trim().is_empty() {
-                    bail!("the model replied with no text");
-                }
-                Ok(true)
-            }
-            Line::Other => Ok(false),
-        }
-    }
-
-    fn text(&self) -> String {
-        if self.text.is_empty() {
-            self.result.clone().unwrap_or_default()
-        } else {
-            self.text.clone()
-        }
-    }
-}
-
-/// A failed `claude` run, said by its stderr when that says why: an
-/// unknown flag on an old `claude`, say. With nothing on stderr, the
-/// failure stands as it is.
-fn with_claude_stderr(error: anyhow::Error, stderr: &str) -> anyhow::Error {
-    let Some(line) = first_meaningful_line(stderr) else {
-        return error;
-    };
-    let hint = if line.contains("unknown option") || line.contains("unknown argument") {
-        "; `claude` may be too old for changewalk, run `claude update`"
-    } else if line.to_ascii_lowercase().contains("login") {
-        "; run `claude` and sign in"
-    } else {
-        ""
-    };
-    anyhow!("claude failed: {line}{hint}")
-}
-
-/// The first line of `text` with something to say, cut to a status line.
-fn first_meaningful_line(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| line.chars().any(char::is_alphanumeric))?;
-    Some(line.chars().take(200).collect())
 }
 
 /// One round trip to the Anthropic messages API, streaming the text.
@@ -300,9 +157,10 @@ fn ask_api(
     prompt: &str,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String> {
-    match ask_with_thinking(api_key, model, prompt, "disabled", on_text) {
-        Err(error) if error.to_string().contains("between_tools") => {
-            ask_with_thinking(api_key, model, prompt, "between_tools", on_text)
+    let [first, other] = rules::THINKING;
+    match ask_with_thinking(api_key, model, prompt, first, on_text) {
+        Err(error) if error.to_string().contains(other) => {
+            ask_with_thinking(api_key, model, prompt, other, on_text)
         }
         result => result,
     }
@@ -319,21 +177,14 @@ fn ask_with_thinking(
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(IDLE_TIMEOUT)
         .build()
-        .post("https://api.anthropic.com/v1/messages")
+        .post(rules::API_URL)
         .set("x-api-key", api_key)
-        .set("anthropic-version", "2023-06-01")
-        .send_json(serde_json::json!({
-            "model": model,
-            "max_tokens": 16_000,
-            "stream": true,
-            "thinking": {"type": thinking},
-            "messages": [{"role": "user", "content": prompt}],
-        }))
+        .set("anthropic-version", rules::API_VERSION)
+        .send_json(rules::api_body(model, prompt, thinking))
         .map_err(|error| match error {
             ureq::Error::Status(code, response) => {
                 let body = response.into_string().unwrap_or_default();
-                let body: String = body.chars().take(300).collect();
-                anyhow!("asking {model}: status {code}: {body}")
+                anyhow!("asking {model}: {}", rules::api_refusal(code, &body))
             }
             other => anyhow!("asking {model}: {other}"),
         })?;
@@ -350,167 +201,9 @@ fn ask_with_thinking(
     stream.finish().with_context(|| format!("asking {model}"))
 }
 
-/// The text so far of the messages API's server-sent events.
-#[derive(Default)]
-struct ApiStream {
-    text: String,
-    stop_reason: Option<String>,
-}
-
-impl ApiStream {
-    /// Reads one line of the event stream. True once the message is done.
-    fn push(&mut self, line: &str, on_text: &mut dyn FnMut(&str)) -> Result<bool> {
-        let Some(data) = line.strip_prefix("data:") else {
-            return Ok(false);
-        };
-        let event: serde_json::Value = serde_json::from_str(data.trim())
-            .context("the model reply is not the expected JSON")?;
-        match event["type"].as_str() {
-            Some("content_block_delta") => {
-                if let Some(text) = event["delta"]["text"].as_str() {
-                    on_text(text);
-                    self.text.push_str(text);
-                }
-            }
-            Some("message_delta") => {
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
-                    self.stop_reason = Some(reason.to_string());
-                }
-            }
-            Some("message_stop") => return Ok(true),
-            Some("error") => {
-                let message: String = event["error"]["message"]
-                    .as_str()
-                    .unwrap_or("unknown error")
-                    .chars()
-                    .take(300)
-                    .collect();
-                bail!("the model reported an error: {message}");
-            }
-            _ => {}
-        }
-        Ok(false)
-    }
-
-    fn finish(self) -> Result<String> {
-        if self.stop_reason.as_deref() == Some("max_tokens") {
-            bail!("the model ran out of tokens before finishing the list");
-        }
-        if self.text.trim().is_empty() {
-            bail!("the model replied with no text");
-        }
-        Ok(self.text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Feeds `lines` to a claude stream, returning the pieces handed on
-    /// and the outcome.
-    fn read_claude(lines: &[&str]) -> (Vec<String>, Result<String>) {
-        let mut pieces = Vec::new();
-        let mut stream = ClaudeStream::default();
-        for line in lines {
-            match stream.push(line, &mut |text| pieces.push(text.to_string())) {
-                Ok(true) => return (pieces, Ok(stream.text())),
-                Ok(false) => {}
-                Err(error) => return (pieces, Err(error)),
-            }
-        }
-        (pieces, Err(anyhow!("no end")))
-    }
-
-    #[test]
-    fn a_claude_stream_gives_its_text_as_it_comes_then_its_end() {
-        let (pieces, text) = read_claude(&[
-            r#"{"type":"system","subtype":"init"}"#,
-            "a hook printed this",
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"[{\"pa"}}}"#,
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"th\": 1}]"}}}"#,
-            r#"{"type":"result","is_error":false,"result":"[{\"path\": 1}]","stop_reason":"end_turn"}"#,
-        ]);
-        assert_eq!(pieces, ["[{\"pa", "th\": 1}]"]);
-        assert_eq!(text.unwrap(), "[{\"path\": 1}]");
-    }
-
-    #[test]
-    fn a_claude_error_or_a_cut_reply_is_an_error() {
-        let (_, failed) =
-            read_claude(&[r#"{"type":"result","is_error":true,"result":"Not logged in"}"#]);
-        assert!(format!("{:#}", failed.unwrap_err()).contains("Not logged in"));
-        let (_, cut) =
-            read_claude(&[r#"{"type":"result","result":"[","stop_reason":"max_tokens"}"#]);
-        assert!(cut.is_err());
-        let (_, empty) = read_claude(&[r#"{"type":"result","result":" "}"#]);
-        assert!(empty.is_err());
-        // A `claude` that sends no pieces still gives its whole reply.
-        let (pieces, whole) = read_claude(&[r#"{"type":"result","result":"[]"}"#]);
-        assert_eq!(
-            (pieces, whole.unwrap()),
-            (vec!["[]".to_string()], "[]".to_string())
-        );
-    }
-
-    #[test]
-    fn a_failed_claude_run_says_what_its_stderr_said() {
-        let error = with_claude_stderr(
-            anyhow!("the reply is not the expected JSON"),
-            "\n  error: unknown option '--tools'\n",
-        )
-        .to_string();
-        assert!(error.contains("unknown option '--tools'"), "{error}");
-        assert!(error.contains("claude update"), "{error}");
-        let error = with_claude_stderr(anyhow!("x"), "Please run /login first").to_string();
-        assert!(error.contains("sign in"), "{error}");
-        // Nothing on stderr: the failure's own reason stands.
-        let error = with_claude_stderr(anyhow!("the reply is not the expected JSON"), " \n");
-        assert!(error.to_string().contains("not the expected JSON"));
-    }
-
-    #[test]
-    fn the_api_stream_gives_its_text_and_reports_a_cut_or_an_error() {
-        let mut pieces = Vec::new();
-        let mut stream = ApiStream::default();
-        let mut on_text = |text: &str| pieces.push(text.to_string());
-        for line in [
-            "event: message_start",
-            r#"data: {"type":"message_start","message":{}}"#,
-            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}"#,
-            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}"#,
-            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
-        ] {
-            assert!(!stream.push(line, &mut on_text).unwrap());
-        }
-        assert!(
-            stream
-                .push(r#"data: {"type":"message_stop"}"#, &mut on_text)
-                .unwrap()
-        );
-        assert_eq!(stream.finish().unwrap(), "Hello");
-        assert_eq!(pieces, ["Hel", "lo"]);
-
-        let mut cut = ApiStream::default();
-        cut.push(
-            r#"data: {"type":"content_block_delta","delta":{"text":"["}}"#,
-            &mut |_| {},
-        )
-        .unwrap();
-        cut.push(
-            r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
-            &mut |_| {},
-        )
-        .unwrap();
-        assert!(cut.finish().is_err());
-        let error = ApiStream::default()
-            .push(
-                r#"data: {"type":"error","error":{"message":"Overloaded"}}"#,
-                &mut |_| {},
-            )
-            .unwrap_err();
-        assert!(error.to_string().contains("Overloaded"));
-    }
 
     /// The usual install directories come after the PATH, so a `claude`
     /// the user put first on their PATH wins.
@@ -535,7 +228,7 @@ mod tests {
         let mut pieces = 0;
         let reply = ask_claude_cli(
             &claude,
-            DEFAULT_MODEL,
+            rules::DEFAULT_MODEL,
             "Reply with the word yes.",
             &mut |_| pieces += 1,
         )

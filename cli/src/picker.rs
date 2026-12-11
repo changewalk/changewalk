@@ -35,9 +35,6 @@ enum FetchStage {
     /// neither waits on the other.
     Local(Vec<MergeRequest>),
     Done,
-    /// Something worth a word after the list is done, such as why the
-    /// reading orders could not be warmed.
-    Notice(String),
 }
 
 type FetchResult = (Project, Result<FetchStage>);
@@ -301,12 +298,6 @@ impl Picker {
         self.unacknowledged = None;
     }
 
-    /// Whether to warm Zed's order cache on a refresh. Only Zed reads it;
-    /// the thin clients get their order from the CLI instead.
-    fn warm(&self) -> bool {
-        self.ide.runs_review_in_editor()
-    }
-
     /// Steps the focused setting to its next or previous value and applies
     /// it at once: the editor for the next launch, the host with a re-list.
     fn cycle_setting(&mut self, forward: bool) {
@@ -390,7 +381,6 @@ impl Picker {
             return;
         }
         let (sender, receiver) = mpsc::channel();
-        let warm = self.warm();
         for project in self.projects.clone() {
             let sender = sender.clone();
             let role = self.role;
@@ -453,21 +443,6 @@ impl Picker {
                 forge::write_cache(&project, &list);
                 send(Ok(FetchStage::Counted(list.clone())));
                 send(Ok(FetchStage::Done));
-                // Last, and after the list is reported done: the model is
-                // asked for the reading order of the top few, so Zed can
-                // show it at once when one is opened. Only Zed reads this
-                // cache; the thin clients get their order from the CLI.
-                if warm {
-                    // The top few by default, or as many as
-                    // CHANGEWALK_WARM_COUNT asks for.
-                    let count = std::env::var("CHANGEWALK_WARM_COUNT")
-                        .ok()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(5);
-                    if let Some(problem) = crate::warm::warm_order_cache(&project, &list, count) {
-                        send(Ok(FetchStage::Notice(problem)));
-                    }
-                }
             });
         }
         self.pending_fetches = self.projects.len();
@@ -574,14 +549,6 @@ impl Picker {
                                     local_time(&chrono::Local::now().to_rfc3339())
                                 );
                                 self.status = with_notice(refreshed, self.notice.as_deref());
-                            }
-                            continue;
-                        }
-                        // One line per refresh, however many projects
-                        // had the same trouble.
-                        FetchStage::Notice(text) => {
-                            if !self.status.contains(&text) {
-                                self.status = format!("{} · {text}", self.status);
                             }
                             continue;
                         }
