@@ -56,6 +56,18 @@ A change shows its number: `!1628` on GitLab, `#1628` on GitHub. A local branch
 shows `local`. The heading follows the host: "Merge requests to review" or
 "Pull requests to review".
 
+Each column is as wide as what it holds, and the title takes the rest. In a
+narrow window the other columns give way to the title, in this order:
+
+1. Author is cut, to no less than 8 characters.
+2. Comments becomes `Cmts`: `12 · 3` in place of `12 · 3 you`.
+3. Approved becomes `Appr`: `✓ you` in place of `✓ you +1`.
+4. Base is left out.
+5. Updated shows the date with no time.
+
+Below the list, the description of the selected change starts with its page,
+its branch and base (`ada/reply → main`), and who approved it.
+
 ## Refresh
 
 At start, the last list shows at once from the cache. Press `r` to fetch a new

@@ -55,6 +55,17 @@ const REMOVED: Color = Color::Red;
 /// Heads the section of local branches. It is as long as the first column
 /// is wide, as `Merge requests` is.
 const LOCAL_HEADING: &str = "Local branches";
+/// The first column: the selection mark, the stack guide, the number, and
+/// the opened mark. The section headings are as long.
+const NUMBER_WIDTH: u16 = 14;
+const COLUMN_SPACING: u16 = 2;
+/// A narrow window cuts the author column no shorter than this.
+const AUTHOR_MIN: u16 = 8;
+/// The title width that the author, comments, and approved columns give
+/// way for.
+const TITLE_COMFORT: u16 = 40;
+/// Below this title width the base column and the time of day go too.
+const TITLE_FLOOR: u16 = 30;
 /// Marks the merge request most recently opened in Zed.
 const OPENED_MARK: &str = "●";
 /// Shown in place of a launch once the CLI on disk is not this process.
@@ -694,6 +705,39 @@ impl Picker {
             .map(|mr| ((&mr.repo, mr.source_branch.as_str()), mr.iid))
             .collect();
 
+        let base = |mr: &MergeRequest| {
+            base_cell(
+                mr,
+                parent_by_source
+                    .get(&(&mr.repo, mr.target_branch.as_str()))
+                    .copied(),
+            )
+        };
+        let widest = |heading: &str, cell: &dyn Fn(&MergeRequest) -> usize| {
+            let widest = self.items.iter().map(cell).max().unwrap_or(0);
+            u16::try_from(widest.max(heading.len())).unwrap_or(u16::MAX)
+        };
+        let wants = Wants {
+            title: widest("Title", &|mr| title_cell(mr).width()),
+            author: widest("Author", &|mr| author_cell(mr).width()).min(20),
+            base: widest("Base", &|mr| base(mr).width()).min(16),
+            diff: widest("Diff", &|mr| diff_cell(mr).width()),
+            comments: [false, true].map(|short| {
+                widest(comments_heading(short), &|mr| {
+                    comment_summary(mr, short).width()
+                })
+            }),
+            approved: [false, true].map(|short| {
+                widest(approved_heading(short), &|mr| {
+                    Line::raw(approval_summary(mr, short)).width()
+                })
+            }),
+            updated: [false, true]
+                .map(|short| widest("Updated", &|mr| updated_text(mr, short).len())),
+        };
+        // The border takes one column on each side.
+        let columns = Columns::fit(area.width.saturating_sub(2), &wants);
+
         let change_rows = self.items.iter().enumerate().map(|(index, mr)| {
             let selected = index == self.selected;
             let opened = self.is_last_opened(mr);
@@ -727,50 +771,29 @@ impl Picker {
                     Style::default().fg(OPENED),
                 ),
             ]);
-            let mut title = styled_title(&mr.title);
-            if mr.draft && !mr.title.to_ascii_lowercase().starts_with("draft") {
-                title.spans.insert(
-                    0,
-                    Span::styled("Draft · ", Style::default().fg(DRAFT).italic()),
-                );
-            }
-            let author = if mr.mine {
-                Span::styled("you", Style::default().fg(NUMBER))
-            } else {
-                Span::styled(mr.author_name().to_string(), Style::default().fg(AUTHOR))
-            };
-            let target = if mr.stacked {
-                match parent_by_source.get(&(&mr.repo, mr.target_branch.as_str())) {
-                    Some(parent) => Span::styled(
-                        format!("↑ {}", mr.forge.number(*parent)),
-                        Style::default().fg(STACKED),
-                    ),
-                    None => Span::styled(
-                        format!("↑ {}", mr.target_branch),
-                        Style::default().fg(STACKED),
-                    ),
-                }
-            } else {
-                Span::styled(format!("→ {}", mr.target_branch), Style::default().fg(DIM))
-            };
-            let updated = Span::styled(local_time(&mr.updated_at), Style::default().fg(DIM));
-            let approved = Span::styled(approval_summary(mr), Style::default().fg(APPROVED));
-            let comments = comment_summary(mr);
-            let size = Line::from(vec![
-                Span::styled(format!("+{}", mr.additions), Style::default().fg(ADDED)),
-                Span::raw(" "),
-                Span::styled(format!("−{}", mr.deletions), Style::default().fg(REMOVED)),
-            ]);
-            let row = Row::new(vec![
+            let updated = Span::styled(
+                updated_text(mr, columns.short_updated),
+                Style::default().fg(DIM),
+            );
+            let approved = Span::styled(
+                approval_summary(mr, columns.short_approved),
+                Style::default().fg(APPROVED),
+            );
+            let mut cells = vec![
                 Cell::from(number),
-                Cell::from(title),
-                Cell::from(author),
-                Cell::from(target),
-                Cell::from(size),
-                Cell::from(comments),
+                Cell::from(title_cell(mr)),
+                Cell::from(author_cell(mr)),
+            ];
+            if columns.base.is_some() {
+                cells.push(Cell::from(base(mr)));
+            }
+            cells.extend([
+                Cell::from(diff_cell(mr)),
+                Cell::from(comment_summary(mr, columns.short_comments)),
                 Cell::from(approved),
                 Cell::from(updated),
             ]);
+            let row = Row::new(cells);
             if selected {
                 row.style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED))
             } else {
@@ -806,26 +829,53 @@ impl Picker {
             rows.push(row);
         }
 
-        let widths = [
-            Constraint::Length(14),
-            Constraint::Fill(3),
-            Constraint::Length(20),
+        // The title takes what the other columns leave.
+        let mut widths = vec![
+            Constraint::Length(NUMBER_WIDTH),
             Constraint::Fill(1),
-            Constraint::Length(12),
-            Constraint::Length(12),
-            Constraint::Length(10),
-            Constraint::Length(12),
+            Constraint::Length(columns.author),
         ];
-        let header = Row::new([
-            "", "Title", "Author", "Base", "Diff", "Comments", "Approved", "Updated",
-        ])
-        .style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
+        let mut headings = vec!["", "Title", "Author"];
+        if let Some(base) = columns.base {
+            widths.push(Constraint::Length(base));
+            headings.push("Base");
+        }
+        widths.extend(
+            [
+                columns.diff,
+                columns.comments,
+                columns.approved,
+                columns.updated,
+            ]
+            .map(Constraint::Length),
+        );
+        headings.extend([
+            "Diff",
+            comments_heading(columns.short_comments),
+            approved_heading(columns.short_approved),
+            "Updated",
+        ]);
+        let header =
+            Row::new(headings).style(Style::default().fg(DIM).add_modifier(Modifier::BOLD));
         let table = Table::new(rows, widths)
             .header(header)
-            .column_spacing(2)
+            .column_spacing(COLUMN_SPACING)
             .block(block);
         let mut state = TableState::default().with_selected(Some(selected_row));
         frame.render_stateful_widget(table, area, &mut state);
+    }
+
+    /// The number of the listed change that this one is stacked on.
+    fn parent(&self, merge_request: &MergeRequest) -> Option<u64> {
+        self.items
+            .iter()
+            .filter(|_| merge_request.stacked)
+            .find(|other| {
+                !other.local
+                    && other.repo == merge_request.repo
+                    && other.source_branch == merge_request.target_branch
+            })
+            .map(|other| other.iid)
     }
 
     fn draw_description(&self, frame: &mut Frame, area: Rect) {
@@ -898,6 +948,24 @@ impl Picker {
                 format!(" {}", merge_request.web_url),
                 Style::default().fg(DIM),
             )));
+            let mut branch = vec![
+                Span::raw(" "),
+                Span::styled(
+                    merge_request.source_branch.clone(),
+                    Style::default().fg(CODE),
+                ),
+                Span::styled(
+                    format!(" → {}", merge_request.target_branch),
+                    Style::default().fg(DIM),
+                ),
+            ];
+            if let Some(parent) = self.parent(merge_request) {
+                branch.push(Span::styled(
+                    format!(" ({})", merge_request.forge.number(parent)),
+                    Style::default().fg(STACKED),
+                ));
+            }
+            lines.push(Line::from(branch));
         }
         if !merge_request.approved_by.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -994,9 +1062,174 @@ fn scan_local_branches(
     });
 }
 
+/// The widest cell of each column, its heading included. A column with a
+/// short form gives two widths: the full form, then the short one.
+struct Wants {
+    title: u16,
+    author: u16,
+    base: u16,
+    diff: u16,
+    comments: [u16; 2],
+    approved: [u16; 2],
+    updated: [u16; 2],
+}
+
+/// How wide each column of the list is, and which are in their short form.
+/// The title is not here: it takes what these leave.
+#[derive(Debug, PartialEq)]
+struct Columns {
+    author: u16,
+    /// None when the column is left out.
+    base: Option<u16>,
+    diff: u16,
+    comments: u16,
+    approved: u16,
+    updated: u16,
+    short_comments: bool,
+    short_approved: bool,
+    short_updated: bool,
+}
+
+impl Columns {
+    /// Gives each column the width of what it holds. Where that leaves the
+    /// title too little of `width`, the others give way in this order: the
+    /// author is cut, the comments and then the approvals take their short
+    /// form, the base goes, and the update loses its time of day.
+    fn fit(width: u16, wants: &Wants) -> Self {
+        let mut columns = Self {
+            author: wants.author,
+            base: Some(wants.base),
+            diff: wants.diff,
+            comments: wants.comments[0],
+            approved: wants.approved[0],
+            updated: wants.updated[0],
+            short_comments: false,
+            short_approved: false,
+            short_updated: false,
+        };
+        // No title needs more than the longest one.
+        let comfort = wants.title.min(TITLE_COMFORT);
+        let floor = wants.title.min(TITLE_FLOOR);
+
+        let short = comfort.saturating_sub(columns.title(width));
+        columns.author -= short.min(columns.author.saturating_sub(AUTHOR_MIN));
+        if columns.title(width) < comfort {
+            columns.short_comments = true;
+            columns.comments = wants.comments[1];
+        }
+        if columns.title(width) < comfort {
+            columns.short_approved = true;
+            columns.approved = wants.approved[1];
+        }
+        if columns.title(width) < floor {
+            columns.base = None;
+        }
+        if columns.title(width) < floor {
+            columns.short_updated = true;
+            columns.updated = wants.updated[1];
+        }
+        columns
+    }
+
+    /// What the title gets of `width`: all but the other columns and the
+    /// space after each.
+    fn title(&self, width: u16) -> u16 {
+        let others = [
+            Some(NUMBER_WIDTH),
+            Some(self.author),
+            self.base,
+            Some(self.diff),
+            Some(self.comments),
+            Some(self.approved),
+            Some(self.updated),
+        ];
+        let taken: u16 = others
+            .iter()
+            .flatten()
+            .map(|column| column + COLUMN_SPACING)
+            .sum();
+        width.saturating_sub(taken)
+    }
+}
+
+/// The title, with `Draft ·` before it where the title does not say so.
+fn title_cell(merge_request: &MergeRequest) -> Line<'static> {
+    let mut title = styled_title(&merge_request.title);
+    if merge_request.draft
+        && !merge_request
+            .title
+            .to_ascii_lowercase()
+            .starts_with("draft")
+    {
+        title.spans.insert(
+            0,
+            Span::styled("Draft · ", Style::default().fg(DRAFT).italic()),
+        );
+    }
+    title
+}
+
+fn author_cell(merge_request: &MergeRequest) -> Span<'static> {
+    if merge_request.mine {
+        Span::styled("you", Style::default().fg(NUMBER))
+    } else {
+        Span::styled(
+            merge_request.author_name().to_string(),
+            Style::default().fg(AUTHOR),
+        )
+    }
+}
+
+/// `→ main`, or `↑ !1628` for a change stacked on the listed change
+/// `parent`.
+fn base_cell(merge_request: &MergeRequest, parent: Option<u64>) -> Span<'static> {
+    if !merge_request.stacked {
+        return Span::styled(
+            format!("→ {}", merge_request.target_branch),
+            Style::default().fg(DIM),
+        );
+    }
+    let base = match parent {
+        Some(parent) => merge_request.forge.number(parent),
+        None => merge_request.target_branch.clone(),
+    };
+    Span::styled(format!("↑ {base}"), Style::default().fg(STACKED))
+}
+
+fn diff_cell(merge_request: &MergeRequest) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!("+{}", merge_request.additions),
+            Style::default().fg(ADDED),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            format!("−{}", merge_request.deletions),
+            Style::default().fg(REMOVED),
+        ),
+    ])
+}
+
+/// When the host last updated the change; `short` gives the date alone.
+fn updated_text(merge_request: &MergeRequest, short: bool) -> String {
+    if short {
+        local_date(&merge_request.updated_at)
+    } else {
+        local_time(&merge_request.updated_at)
+    }
+}
+
+fn comments_heading(short: bool) -> &'static str {
+    if short { "Cmts" } else { "Comments" }
+}
+
+fn approved_heading(short: bool) -> &'static str {
+    if short { "Appr" } else { "Approved" }
+}
+
 /// `12`, with `· 3 you` when some of the comments are the user's own;
-/// nothing when there are none.
-fn comment_summary(merge_request: &MergeRequest) -> Line<'static> {
+/// nothing when there are none. The short form is `12 · 3`.
+fn comment_summary(merge_request: &MergeRequest, short: bool) -> Line<'static> {
     if merge_request.comment_count == 0 {
         return Line::from("");
     }
@@ -1005,8 +1238,13 @@ fn comment_summary(merge_request: &MergeRequest) -> Line<'static> {
         Style::default().fg(DIM),
     )];
     if merge_request.my_comment_count > 0 {
+        let mine = merge_request.my_comment_count;
         spans.push(Span::styled(
-            format!(" · {} you", merge_request.my_comment_count),
+            if short {
+                format!(" · {mine}")
+            } else {
+                format!(" · {mine} you")
+            },
             Style::default().fg(NUMBER),
         ));
     }
@@ -1014,15 +1252,15 @@ fn comment_summary(merge_request: &MergeRequest) -> Line<'static> {
 }
 
 /// `✓ you`, `✓ you +2`, or `✓ 3`, for the approved column; nothing when no
-/// one has approved.
-fn approval_summary(merge_request: &MergeRequest) -> String {
+/// one has approved. The short form leaves out the `+2`.
+fn approval_summary(merge_request: &MergeRequest, short: bool) -> String {
     let count = merge_request.approved_by.len();
     if count == 0 {
         String::new()
     } else if merge_request.user_has_approved {
         match count - 1 {
-            0 => "✓ you".to_string(),
-            others => format!("✓ you +{others}"),
+            others if others > 0 && !short => format!("✓ you +{others}"),
+            _ => "✓ you".to_string(),
         }
     } else {
         format!("✓ {count}")
@@ -1082,6 +1320,17 @@ fn local_time(timestamp: &str) -> String {
         Ok(time) => time
             .with_timezone(&chrono::Local)
             .format("%-d %b %H:%M")
+            .to_string(),
+        Err(_) => short_date(timestamp.get(..10).unwrap_or(timestamp)),
+    }
+}
+
+/// An RFC 3339 timestamp as `19 Oct`, the date in local time.
+fn local_date(timestamp: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(timestamp) {
+        Ok(time) => time
+            .with_timezone(&chrono::Local)
+            .format("%-d %b")
             .to_string(),
         Err(_) => short_date(timestamp.get(..10).unwrap_or(timestamp)),
     }
@@ -1300,7 +1549,7 @@ mod tests {
             counted_sha: None,
             details_current: false,
         };
-        let picker = Picker {
+        let mut picker = Picker {
             items: vec![
                 mr(
                     1628,
@@ -1342,9 +1591,9 @@ mod tests {
             started: Instant::now(),
             binary: None,
         };
-        let mut terminal = Terminal::new(TestBackend::new(130, 20)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(130, 22)).unwrap();
         terminal.draw(|frame| picker.draw(frame)).unwrap();
-        let frame: Vec<String> = (0..20)
+        let frame: Vec<String> = (0..22)
             .map(|y| {
                 (0..130)
                     .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
@@ -1363,13 +1612,108 @@ mod tests {
         assert!(text.contains("✓ you +1"));
         assert!(text.contains("+193 −6"));
         assert!(text.contains("11 · 3 you"));
-        assert!(text.contains("Draft · feat(kernel"));
-        assert!(text.contains("Draft · feat(kernel): a ci  you"));
+        // The title has what the other columns leave: all but its end.
+        assert!(text.contains("Draft · feat(kernel): a cited tool result is r  you"));
+        assert!(text.contains("│ a → main"));
         assert!(text.contains("✓ Approved by Tim Barnes, Jack Walters"));
         assert!(text.contains("↑ !1628"));
         assert!(text.contains("19 Oct 1"));
         assert!(text.contains(" Why"));
         assert!(text.contains("• one"));
+
+        // A narrow window keeps the title: the other columns take their
+        // short forms and the base goes. The description still names the
+        // branch, and the change that it is stacked on.
+        picker.selected = 1;
+        let mut terminal = Terminal::new(TestBackend::new(92, 20)).unwrap();
+        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        let text: String = (0..20)
+            .map(|y| {
+                (0..92)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        eprintln!("{text}");
+        assert!(text.contains("Title"), "{text}");
+        assert!(
+            text.contains("Author    Diff     Cmts    Appr   Updated"),
+            "{text}"
+        );
+        assert!(
+            text.contains("feat(kernel): a decision-scoped  Tim Barn"),
+            "{text}"
+        );
+        assert!(text.contains("11 · 3  ✓ you  19 Oct"), "{text}");
+        assert!(!text.contains("Base"), "{text}");
+        assert!(!text.contains("↑ !1628"), "{text}");
+        assert!(text.contains("│ b → a (!1628)"), "{text}");
+    }
+
+    /// The columns give way for the title in order: the author, the
+    /// comments, the approvals, the base, and the time of day.
+    #[test]
+    fn columns_give_way_to_the_title_in_order() {
+        let wants = Wants {
+            title: 60,
+            author: 15,
+            base: 7,
+            diff: 10,
+            comments: [10, 6],
+            approved: [8, 5],
+            updated: [12, 7],
+        };
+        let full = Columns {
+            author: 15,
+            base: Some(7),
+            diff: 10,
+            comments: 10,
+            approved: 8,
+            updated: 12,
+            short_comments: false,
+            short_approved: false,
+            short_updated: false,
+        };
+        // 90 is what the full columns and their spacing take.
+        assert_eq!(Columns::fit(90 + 40, &wants), full);
+        // The author gives only what the title is short of.
+        let cut = Columns::fit(90 + 36, &wants);
+        assert_eq!(cut, Columns { author: 11, ..full });
+        assert_eq!(cut.title(90 + 36), 40);
+        let short_comments = Columns {
+            author: 8,
+            comments: 6,
+            short_comments: true,
+            ..full
+        };
+        assert_eq!(Columns::fit(90 + 32, &wants), short_comments);
+        let short_approved = Columns {
+            approved: 5,
+            short_approved: true,
+            ..short_comments
+        };
+        assert_eq!(Columns::fit(90 + 28, &wants), short_approved);
+        // The title has 30 here, so the base stays.
+        assert_eq!(Columns::fit(90 + 16, &wants), short_approved);
+        let no_base = Columns {
+            base: None,
+            ..short_approved
+        };
+        assert_eq!(Columns::fit(90 + 15, &wants), no_base);
+        let date_only = Columns {
+            updated: 7,
+            short_updated: true,
+            ..no_base
+        };
+        assert_eq!(Columns::fit(90, &wants), date_only);
+        assert_eq!(date_only.title(90), 28);
+
+        // Short titles ask for no more than their length.
+        let short_titles = Wants { title: 12, ..wants };
+        assert_eq!(Columns::fit(90 + 12, &short_titles), full);
     }
 
     /// The same screen for a GitHub repository calls things what GitHub
