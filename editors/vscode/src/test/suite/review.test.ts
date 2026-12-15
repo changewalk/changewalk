@@ -4,6 +4,7 @@
 
 import * as assert from "assert";
 import * as fs from "fs";
+import * as path from "path";
 import * as vscode from "vscode";
 
 describe("changewalk review in the editor", () => {
@@ -76,5 +77,39 @@ describe("changewalk review in the editor", () => {
     assert.equal(api.notesShown(), 1, "the note is not drawn on the diff");
     const labels = vscode.window.tabGroups.all.flatMap((group) => group.tabs).map((tab) => tab.label);
     assert.ok(labels.some((label) => label.startsWith("Review local")), `no diff tab; open tabs: ${labels.join(" | ")}`);
+  });
+
+  it("makes the guide again when a file changes under the open review", async function () {
+    if (!process.env.CW_TEST_FAKE_CLAUDE) {
+      this.skip();
+    }
+    // The extension waits for the files to hold still before it asks again.
+    this.timeout(120000);
+    const extension = vscode.extensions.getExtension("changewalk.changewalk");
+    assert.ok(extension, "the changewalk extension is not present");
+    const api = (await extension.activate()) as {
+      reading(): { path: string; reason?: string; notes?: { line: number; text: string }[] }[] | undefined;
+      notesShown(): number;
+    };
+    assert.ok(api.reading(), "the review of the test before is not open");
+    const repo = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    assert.ok(repo, "no folder is open");
+
+    fs.writeFileSync(path.join(repo, "base.txt"), "base changed again\n");
+    const again = "The base line changes again here.";
+    const note = () => api.reading()?.[0].notes?.[0]?.text;
+    for (let waited = 0; waited < 90000 && note() !== again; waited += 500) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    // Only the changed file was asked about; the other keeps its reason.
+    assert.equal(note(), again, "the note of the changed file was not written again");
+    assert.deepEqual(
+      api.reading()?.map((entry) => [entry.path, entry.reason]),
+      [
+        ["base.txt", "Changes the base line."],
+        ["added.txt", "Adds a file."],
+      ],
+    );
+    assert.equal(api.notesShown(), 1, "the new note is not drawn on the diff");
   });
 });

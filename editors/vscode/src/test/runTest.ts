@@ -16,6 +16,9 @@ function git(cwd: string, args: string[]): void {
  *  them. Git lists `added.txt` first, so this order is the model's. */
 const FAKE_ORDER = `[{"path": "base.txt", "reason": "Changes the base line."}, {"path": "added.txt", "reason": "Adds a file."}]`;
 const FAKE_NOTES = `[{"path": "base.txt", "notes": [{"line": 1, "note": "The base line changes here."}]}]`;
+/** The note it gives when it is asked for the notes of some files only:
+ *  the diff changed under a guide, and the other files keep their notes. */
+const FAKE_NOTES_AGAIN = `[{"path": "base.txt", "notes": [{"line": 1, "note": "The base line changes again here."}]}]`;
 
 /** A `claude` that answers as Claude Code writes `stream-json`, so the
  *  editor makes a reading order and no model is asked. Returns its directory. */
@@ -30,6 +33,8 @@ function makeFakeClaude(dir: string): string {
     "prompt=$(cat)",
     `if printf '%s' "$prompt" | grep -q 'read a diff in the best order'; then`,
     line(FAKE_ORDER),
+    `elif printf '%s' "$prompt" | grep -q 'these files only'; then`,
+    line(FAKE_NOTES_AGAIN),
     "else",
     line(FAKE_NOTES),
     "fi",

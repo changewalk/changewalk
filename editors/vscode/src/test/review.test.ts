@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase, ackFileIsSafe, defaultBase, currentBranch } from "../review";
+import { parseReviewUri, order, changedFiles, resolveBase, fallbackBase, ackFileIsSafe, defaultBase, currentBranch, Refresher } from "../review";
 import { changeNumber, localHandoff, readHandoff, schemaProblem, Handoff } from "../handoff";
 
 test("parseReviewUri reads repo, base, and mr", () => {
@@ -154,4 +154,49 @@ test("readHandoff refuses a schema it does not know, saying which side to update
   const file = join(repo, "old-handoff.json");
   writeFileSync(file, JSON.stringify({ iid: 42, title: "A change", forge: "gitlab" }));
   await assert.rejects(readHandoff(file), /older changewalk CLI/);
+});
+
+test("a refresh waits for the changes to stop, never overlaps, and does not wait for ever", async () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  let runs = 0;
+  let release = (): void => undefined;
+  const refresher = new Refresher(40, 100, () => {
+    runs += 1;
+    return new Promise<void>((resolve) => (release = resolve));
+  });
+
+  // Changes that keep coming put the run off, but not past the latest time.
+  const started = Date.now();
+  while (runs === 0 && Date.now() - started < 1000) {
+    refresher.changed();
+    await sleep(10);
+  }
+  assert.equal(runs, 1);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 90 && waited < 400, `ran after ${waited} ms`);
+
+  // A change during the run waits for its end, then for the quiet time.
+  refresher.changed();
+  await sleep(80);
+  assert.equal(runs, 1);
+  release();
+  await sleep(20);
+  assert.equal(runs, 1);
+  await sleep(80);
+  assert.equal(runs, 2);
+  release();
+
+  // One change runs once, after the quiet time.
+  await sleep(10);
+  refresher.changed();
+  await sleep(20);
+  assert.equal(runs, 2);
+  await sleep(80);
+  assert.equal(runs, 3);
+  release();
+  await sleep(10);
+  refresher.changed();
+  refresher.dispose();
+  await sleep(80);
+  assert.equal(runs, 3);
 });

@@ -7,6 +7,8 @@
 //! out = guide_step(job, ptr, len)   an Event in, a Step out
 //!       out is (ptr << 32) | len;   read it, then guide_free(ptr, len)
 //! guide_drop(job)
+//! guide_refresh_quiet_secs()        how long a changed diff must hold still
+//! guide_refresh_latest_secs()       before the guide is asked for again
 //! ```
 //!
 //! The module imports nothing, so the host needs no glue code.
@@ -94,4 +96,16 @@ pub unsafe extern "C" fn guide_step(job: u32, ptr: *const u8, len: usize) -> u64
 #[unsafe(no_mangle)]
 pub extern "C" fn guide_drop(job: u32) {
     JOBS.with_borrow_mut(|(_, jobs)| jobs.remove(&job));
+}
+
+/// [`crate::REFRESH_QUIET_SECS`].
+#[unsafe(no_mangle)]
+pub extern "C" fn guide_refresh_quiet_secs() -> u32 {
+    crate::REFRESH_QUIET_SECS as u32
+}
+
+/// [`crate::REFRESH_LATEST_SECS`].
+#[unsafe(no_mangle)]
+pub extern "C" fn guide_refresh_latest_secs() -> u32 {
+    crate::REFRESH_LATEST_SECS as u32
 }

@@ -42,7 +42,7 @@ type Verdict = "comment" | "approve" | "requestChanges";
 export class ReviewSession implements vscode.Disposable {
   private readonly controller: vscode.CommentController;
   private readonly backend: ReviewBackend;
-  private readonly fileSet: Set<string>;
+  private fileSet: Set<string>;
   private readonly storage: vscode.Uri;
   private readonly discussionOf = new WeakMap<vscode.CommentThread, string>();
   private readonly drafts = new Map<vscode.CommentThread, Draft>();
@@ -330,8 +330,12 @@ export class ReviewSession implements vscode.Disposable {
   }
 
   /** Takes the reading order as it is now. The notes are written after the
-   *  diff opens, a file at a time, so this is called as they come. */
-  setReading(reading: OrderedFile[]): void {
+   *  diff opens, a file at a time, so this is called as they come. `files`
+   *  are the files the diff shows now, when the diff changed. */
+  setReading(reading: OrderedFile[], files?: string[]): void {
+    if (files) {
+      this.fileSet = new Set(files);
+    }
     this.reading = reading;
     this.showNotes();
     this.renderDescription();

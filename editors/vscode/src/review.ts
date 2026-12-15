@@ -123,3 +123,60 @@ export async function currentBranch(repo: string): Promise<string> {
   const { stdout } = await run("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo });
   return stdout.trim();
 }
+
+/** Calls `run` when changes have stopped: `quietMs` after the last one, and
+ *  at the latest `latestMs` after the first, so that changes which never
+ *  stop are still seen. Runs never overlap: a change during a run waits for
+ *  its end, then counts as a first change.
+ *
+ *    changed … changed ── quiet ──► run ──► (changed meanwhile? count anew) */
+export class Refresher {
+  private timer: NodeJS.Timeout | undefined;
+  /** When the first change not yet run for came; 0 when there is none. */
+  private first = 0;
+  private running = false;
+  private changedWhileRunning = false;
+  private disposed = false;
+
+  constructor(
+    private readonly quietMs: number,
+    private readonly latestMs: number,
+    private readonly run: () => Promise<void>,
+  ) {}
+
+  changed(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.running) {
+      this.changedWhileRunning = true;
+      return;
+    }
+    const now = Date.now();
+    this.first ||= now;
+    clearTimeout(this.timer);
+    const wait = Math.min(this.quietMs, this.first + this.latestMs - now);
+    this.timer = setTimeout(() => void this.fire(), Math.max(wait, 0));
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.timer);
+  }
+
+  private async fire(): Promise<void> {
+    this.first = 0;
+    this.running = true;
+    try {
+      await this.run();
+    } catch {
+      // A failed run changes nothing; the next change runs again.
+    } finally {
+      this.running = false;
+      if (this.changedWhileRunning) {
+        this.changedWhileRunning = false;
+        this.changed();
+      }
+    }
+  }
+}

@@ -120,7 +120,8 @@ test("the order is shown first, then each file's notes, and the guide is cached"
   // Now cached, where the CLI's `--reset-cache` clears it: no model is
   // needed, and nothing is shown but the whole guide.
   const cache = join(scratch, process.platform === "darwin" ? "Library/Caches" : ".cache", "changewalk", "review");
-  assert.equal(readdirSync(cache).length, 1);
+  // Beside it is the last guide of the review, for when the diff changes.
+  assert.deepEqual(readdirSync(cache).map((name) => name.split("-")[0]).sort(), ["guide", "last"]);
   claude("exit 1");
   const again: Shown[] = [];
   const cached = await makeGuide(request, (step) => again.push(step));
@@ -149,4 +150,48 @@ test("work that is not committed yet is part of the diff, and a failure says why
     /unknown option '--tools'.*claude update/,
   );
   await assert.rejects(makeGuide({ repo: clone, base: "no-such-branch", untracked: false }, () => undefined), /git does not know no-such-branch/);
+});
+
+test("a diff that changed keeps the notes of its other files, and one that did not asks nothing", async () => {
+  const request = { repo: clone, base: "main", untracked: false, title: "Retry" };
+  const order = `[{"path": "a.rs", "reason": "Defines the helper."}, {"path": "b.rs", "reason": "Retries once."}]`;
+  const notes = (b: string) => `[{"path": "a.rs", "notes": [{"line": 1, "note": "From a."}]}, {"path": "b.rs", "notes": [{"line": 1, "note": "${b}"}]}]`;
+  const ordering = `printf '%s' "$prompt" | grep -q 'read a diff in the best order'`;
+  claude([`prompt=$(cat)`, `if ${ordering}; then`, result(order), `else`, result(notes("Once.")), `fi`].join("\n"));
+  const first = await makeGuide(request, () => undefined);
+  assert.deepEqual(first.guide?.order[1].notes, [{ line: 1, text: "Once." }]);
+  assert.match(first.diff, /^guide-[0-9a-f]{32}\.json$/);
+
+  // The editor shows that guide, and the diff is the same: nothing is made.
+  claude("exit 1");
+  assert.deepEqual(await makeGuide({ ...request, shown: first.diff }, () => undefined), { guide: undefined, warning: undefined, diff: first.diff });
+
+  // `b.rs` changes. The order is asked of the whole diff; notes are asked
+  // for `b.rs` only, and those the model writes for `a.rs` are not taken.
+  writeFileSync(join(clone, "b.rs"), "fn b() { retry() }\n");
+  claude(
+    [
+      `prompt=$(cat)`,
+      `if ${ordering}; then`,
+      `if printf '%s' "$prompt" | grep -q 'these files only'; then exit 1; fi`,
+      result(order.replace("Retries once.", "Retries twice.").replace("Defines the helper.", "Other words.")),
+      `else`,
+      `printf '%s' "$prompt" | grep -q 'fn a() {}' || exit 1`,
+      `printf '%s' "$prompt" | tail -n 2 | grep -q 'these files only' || exit 1`,
+      `[ "$(printf '%s' "$prompt" | tail -n 1)" = "- b.rs" ] || exit 1`,
+      result(notes("Twice.").replace("From a.", "Again.")),
+      `fi`,
+    ].join("\n"),
+  );
+  const shown: Shown[] = [];
+  const second = await makeGuide({ ...request, shown: first.diff }, (step) => shown.push(step));
+  assert.equal(second.warning, undefined);
+  assert.notEqual(second.diff, first.diff);
+  assert.deepEqual(second.guide?.order, [
+    { path: "a.rs", reason: "Defines the helper.", notes: [{ line: 1, text: "From a." }] },
+    { path: "b.rs", reason: "Retries twice.", notes: [{ line: 1, text: "Twice." }] },
+  ]);
+  // The order comes with the kept notes on it; then the new notes.
+  assert.deepEqual((shown[0] as Guide).order[0].notes, [{ line: 1, text: "From a." }]);
+  assert.deepEqual(shown.slice(1), [{ notes: { path: "b.rs", notes: [{ line: 1, text: "Twice." }] } }]);
 });

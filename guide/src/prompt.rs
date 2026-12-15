@@ -77,30 +77,41 @@ fn excerpt_of(patch: &str) -> (String, usize, usize) {
     (excerpt, added, removed)
 }
 
+/// What the prompts show of each file, in turn: its heading, then its
+/// changed lines while the budget lasts. A file's part depends on the files
+/// before it, which use the budget first.
+pub(crate) fn sections(files: &[ChangedFile]) -> Vec<String> {
+    let mut budget = MAX_EXCERPT_BYTES_TOTAL;
+    files
+        .iter()
+        .map(|file| {
+            let mut section = format!(
+                "### {} ({}, +{} -{})\n",
+                file.path, file.status, file.added_lines, file.removed_lines
+            );
+            if budget > 0 && !file.excerpt.is_empty() {
+                let excerpt =
+                    truncate_to_lines(&file.excerpt, budget.min(MAX_EXCERPT_BYTES_PER_FILE));
+                budget = budget.saturating_sub(excerpt.len());
+                writeln!(section, "```diff\n{excerpt}\n```").ok();
+            }
+            section
+        })
+        .collect()
+}
+
 /// `template`, then the change's title and description when there are any,
-/// then every file with its excerpt while the budget lasts.
-pub(crate) fn build_prompt(template: &str, context: &str, files: &[ChangedFile]) -> String {
+/// then every file's section.
+pub(crate) fn build_prompt(template: &str, context: &str, sections: &[String]) -> String {
     let mut prompt = template.to_string();
     let context = context.trim();
     if !context.is_empty() {
         let context = truncate_to_lines(context, MAX_CONTEXT_BYTES);
         write!(prompt, "\nAbout the merge request:\n{context}\n").ok();
     }
-    writeln!(prompt, "\nChanged files ({}):", files.len()).ok();
-    let mut budget = MAX_EXCERPT_BYTES_TOTAL;
-    for file in files {
-        writeln!(
-            prompt,
-            "\n### {} ({}, +{} -{})",
-            file.path, file.status, file.added_lines, file.removed_lines
-        )
-        .ok();
-        if budget == 0 || file.excerpt.is_empty() {
-            continue;
-        }
-        let excerpt = truncate_to_lines(&file.excerpt, budget.min(MAX_EXCERPT_BYTES_PER_FILE));
-        budget = budget.saturating_sub(excerpt.len());
-        writeln!(prompt, "```diff\n{excerpt}\n```").ok();
+    writeln!(prompt, "\nChanged files ({}):", sections.len()).ok();
+    for section in sections {
+        write!(prompt, "\n{section}").ok();
     }
     prompt
 }
@@ -154,7 +165,7 @@ mod tests {
             },
             "@@ -0,0 +1 @@\n+fn main() {}\n",
         );
-        let prompt = build_prompt("Rules.\n", "", &[file]);
+        let prompt = build_prompt("Rules.\n", "", &sections(&[file]));
         assert_eq!(
             prompt,
             "Rules.\n\nChanged files (1):\n\n### new.rs (added, +1 -0)\n\

@@ -11,6 +11,13 @@
 // Either way the extension asks the model for the reading order and notes
 // itself (guide.ts), opens an ordered multi-file diff, and opens the review
 // session: threads, notes, drafts, verdicts, and the description panel.
+//
+// While the review is open, the working tree is watched. When its files
+// have changed and then held still, the guide is made again:
+//
+//   file changes ─► quiet ─► guide again ─► reasons and notes redrawn
+//                                        └► new order or files? offer to
+//                                           open the diff again
 
 import * as vscode from "vscode";
 import { promises as fs } from "fs";
@@ -18,9 +25,10 @@ import * as path from "path";
 import { Handoff, OrderedFile, changeNumber, localHandoff, readHandoff } from "./handoff";
 import { GitApi, activateGitExtension } from "./git";
 import { EngineError, errorText } from "./engine";
-import { GuideRequest, makeGuide } from "./guide";
+import { GuideRequest, makeGuide, refreshTimes } from "./guide";
 import {
   FileChange,
+  Refresher,
   ReviewLaunch,
   ackFileIsSafe,
   changedFiles,
@@ -41,6 +49,8 @@ const EMPTY_SCHEME = "changewalk-empty";
 let active: ReviewSession | undefined;
 /** The guide of the review open now, while the model still writes it. */
 let activeGuide: GuideRun | undefined;
+/** What makes the guide again when the diff of the review open now changes. */
+let activeWatch: vscode.Disposable | undefined;
 let extensionContext: vscode.ExtensionContext | undefined;
 
 /** What the extension tells of the review open now. The tests that run in
@@ -116,6 +126,8 @@ export function deactivate(): void {
 }
 
 function closeReview(): void {
+  activeWatch?.dispose();
+  activeWatch = undefined;
   activeGuide?.stop();
   activeGuide = undefined;
   active?.dispose();
@@ -177,14 +189,15 @@ async function showReview(
   if (!git) {
     throw new SetupError("the Git extension is not available, so the diff cannot be shown; enable the built-in Git extension");
   }
-  const entries = await changedFiles(repo, baseSha, !!handoff.local);
+  let entries = await changedFiles(repo, baseSha, !!handoff.local);
   if (entries.size === 0) {
     void vscode.window.showInformationMessage(`${changeNumber(handoff)} has no changed files to review.`);
     return;
   }
 
   closeReview();
-  const guide = startGuide({ repo, base: baseSha, untracked: !!handoff.local, ...change });
+  const request: GuideRequest = { repo, base: baseSha, untracked: !!handoff.local, ...change };
+  const guide = startGuide(request);
   activeGuide = guide;
   // The diff opens once the files have an order. The notes come after.
   await vscode.window.withProgress(
@@ -212,38 +225,134 @@ async function showReview(
   active = session;
   guide.onChange = () => session.setReading(readingOrder(guide.reading, files));
   await session.start();
+
+  // ---- The diff changes under the open review ----
+  /** The guide on screen, and the files the diff tab shows, in its order. */
+  let shown = guide;
+  let inTab = files;
+  /** The file list last offered for the tab, so one list is offered once. */
+  let offered = "";
+  let refreshing: GuideRun | undefined;
+  const listed = (list: string[]) => list.join("\0");
+  // Reasons and notes are redrawn in place. A tab cannot take a new file
+  // list, and to open it again would lose a comment being typed, so that
+  // is offered and the reviewer picks the moment.
+  const draw = (reading: OrderedFile[] | undefined) => {
+    const now = order([...entries.keys()], reading);
+    session.setReading(readingOrder(reading, now), now);
+    if (listed(now) === listed(inTab) || listed(now) === offered) {
+      return;
+    }
+    offered = listed(now);
+    const open = "Open in the new order";
+    void vscode.window.showInformationMessage("changewalk: the diff changed, and its files have a new reading order.", open).then(async (choice) => {
+      if (choice !== open || active !== session) {
+        return;
+      }
+      inTab = order([...entries.keys()], shown.reading);
+      await reopenDiff(handoff, repo, git, baseSha, inTab, entries).catch(reportError);
+    });
+  };
+  const refresh = async (): Promise<void> => {
+    // With no guide on screen there is none to keep right.
+    if (active !== session || !shown.reading) {
+      return;
+    }
+    // The guide on screen is made first: it is the one the next keeps from.
+    await shown.finished;
+    entries = await changedFiles(repo, baseSha, !!handoff.local);
+    const next = startGuide({ ...request, shown: shown.diff }, true);
+    refreshing = next;
+    next.onChange = () => {
+      if (active === session) {
+        shown = next;
+        activeGuide = next;
+        draw(next.reading);
+      }
+    };
+    await next.finished;
+    refreshing = undefined;
+  };
+  const watch = watchWorkingTree(repo, refresh);
+  activeWatch = {
+    dispose: () => {
+      watch.dispose();
+      refreshing?.stop();
+    },
+  };
+}
+
+/** Calls `refresh` when files of the clone have changed and then held
+ *  still. Git's own files are left out: the diff is against a commit, so
+ *  only the working tree changes it. */
+function watchWorkingTree(repo: string, refresh: () => Promise<void>): vscode.Disposable {
+  const { quietMs, latestMs } = refreshTimes();
+  const refresher = new Refresher(quietMs, latestMs, refresh);
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(repo), "**"));
+  const changed = (uri: vscode.Uri) => {
+    if (path.relative(repo, uri.fsPath).split(path.sep)[0] !== ".git") {
+      refresher.changed();
+    }
+  };
+  watcher.onDidChange(changed);
+  watcher.onDidCreate(changed);
+  watcher.onDidDelete(changed);
+  return {
+    dispose: () => {
+      watcher.dispose();
+      refresher.dispose();
+    },
+  };
 }
 
 /** A guide being made: the reading order as it is so far. */
 interface GuideRun {
   /** The files in reading order, with the notes written so far. Undefined
-   *  until the model has ordered them, and for good when it could not. */
+   *  until the model has ordered them, and for good when it could not, or
+   *  when the guide on screen still holds. */
   reading: OrderedFile[] | undefined;
+  /** The name of the diff the guide is of; empty until the guide is made. */
+  diff: string;
   /** Settles when the order is known, or is known not to come. */
   ordered: Promise<void>;
+  /** Settles when the guide is made, or is known not to come. */
+  finished: Promise<void>;
   /** Called when `reading` changes after `ordered` has settled. */
   onChange?: () => void;
   stop(): void;
 }
 
 /** Asks for the guide of a diff. It never throws: with no order the review
- *  opens in git's order, and a warning says why. */
-function startGuide(request: GuideRequest): GuideRun {
+ *  opens in git's order, and a warning says why. A `refresh` is a guide of
+ *  a diff that changed under the review: it works unseen, and what goes
+ *  wrong is logged, since the guide on screen stays. */
+function startGuide(request: GuideRequest, refresh = false): GuideRun {
   const abort = new AbortController();
   let settle = (): void => undefined;
+  let finish = (): void => undefined;
   const run: GuideRun = {
     reading: undefined,
+    diff: "",
     ordered: new Promise<void>((resolve) => (settle = resolve)),
+    finished: new Promise<void>((resolve) => (finish = resolve)),
     stop: () => abort.abort(),
   };
   if (!vscode.workspace.getConfiguration("changewalk").get<boolean>("readingOrder", true)) {
     settle();
+    finish();
     return run;
   }
   const changed = (reading: OrderedFile[]) => {
     run.reading = reading;
     settle();
     run.onChange?.();
+  };
+  const warn = (message: string) => {
+    if (refresh) {
+      console.warn(`changewalk: ${message}`);
+    } else {
+      void vscode.window.showWarningMessage(`changewalk: ${message}`);
+    }
   };
   const made = makeGuide(
     request,
@@ -257,22 +366,28 @@ function startGuide(request: GuideRequest): GuideRun {
     },
     abort.signal,
   );
-  void vscode.window.setStatusBarMessage("$(sync~spin) changewalk: writing the reading order and notes", made.catch(() => undefined));
+  if (!refresh) {
+    void vscode.window.setStatusBarMessage("$(sync~spin) changewalk: writing the reading order and notes", made.catch(() => undefined));
+  }
   made
-    .then(({ guide, warning }) => {
+    .then(({ guide, warning, diff }) => {
+      run.diff = diff;
       if (guide) {
         changed(guide.order);
       }
       if (warning) {
-        void vscode.window.showWarningMessage(`changewalk: ${warning}`);
+        warn(warning);
       }
     })
     .catch((error) => {
       if (!abort.signal.aborted) {
-        void vscode.window.showWarningMessage(`changewalk: no reading order: ${errorText(error)}`);
+        warn(`no reading order: ${errorText(error)}`);
       }
     })
-    .finally(settle);
+    .finally(() => {
+      settle();
+      finish();
+    });
   return run;
 }
 
@@ -292,8 +407,27 @@ async function openDiff(
     const original = status === "A" ? empty : git.toGitUri(fileUri, baseSha);
     return [fileUri, original, status === "D" ? empty : fileUri];
   });
-  const title = `Review ${changeNumber(handoff)} · ${handoff.title}`;
-  await vscode.commands.executeCommand("vscode.changes", title, resources);
+  await vscode.commands.executeCommand("vscode.changes", diffTitle(handoff), resources);
+}
+
+function diffTitle(handoff: Handoff): string {
+  return `Review ${changeNumber(handoff)} · ${handoff.title}`;
+}
+
+/** Opens the diff again with `files`, in place of the tabs that show it
+ *  now. A tab with unsaved work stays open. */
+async function reopenDiff(
+  handoff: Handoff,
+  repo: string,
+  git: GitApi,
+  baseSha: string,
+  files: string[],
+  entries: Map<string, FileChange>,
+): Promise<void> {
+  const title = diffTitle(handoff);
+  const old = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label === title && !tab.isDirty);
+  await openDiff(handoff, repo, git, baseSha, files, entries);
+  await Promise.resolve(vscode.window.tabGroups.close(old, true)).catch(() => undefined);
 }
 
 /** Opens the diff against a commit, with the same files in the same order. */

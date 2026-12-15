@@ -1,0 +1,431 @@
+From 85a5f4dc9f67da7f3c51dad20eb46a4f4cdb9171 Mon Sep 17 00:00:00 2001
+From: changewalk <changewalk@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:04:46 +0000
+Subject: [PATCH] git_ui: Make the reading order again when the diff changes
+
+A branch diff can change under its reading order: new commits are
+pulled, or files are edited. The order then kept files that had left
+the diff, new files had no place in it, and notes sat on the wrong lines.
+
+The diff view now asks changewalk's guide crate again when the diff has
+held still: 20 s after the last change, and at the latest 120 s after
+the first. The crate says how long. The view says which diff its order
+is of, so a diff that is the same asks nothing. The crate keeps the
+reason and notes of each file whose changed lines are the same, and asks
+the model for the order of the whole diff and the notes of the other
+files.
+
+- A change is: the branch diff's file list or base, a file's diff, or a
+  save.
+- Guides are made one at a time. One on its way is left to end, because
+  the next keeps from it.
+- A guide that is made again works unseen. If it fails, the log says
+  why and the order on screen stays.
+- With no order on screen, none is made.
+---
+ crates/git_ui/src/diff_multibuffer.rs | 148 +++++++++++++++++++++-----
+ crates/git_ui/src/review_guide.rs     |  80 ++++++++++++--
+ 2 files changed, 193 insertions(+), 35 deletions(-)
+
+diff --git a/crates/git_ui/src/diff_multibuffer.rs b/crates/git_ui/src/diff_multibuffer.rs
+index 9f60727df6..8dabf82ff1 100644
+--- a/crates/git_ui/src/diff_multibuffer.rs
++++ b/crates/git_ui/src/diff_multibuffer.rs
+@@ -86,6 +86,14 @@ pub struct DiffMultibuffer {
+     /// Notes that arrived before the order they belong to.
+     pending_notes: Option<ReviewNotes>,
+     _review_order_wait_task: Option<Task<()>>,
++    /// The name of the diff the reading order on screen is of, as the
++    /// guide gave it. The guide is asked again only for another diff.
++    review_order_diff: String,
++    /// When the diff first changed under the reading order since the order
++    /// was last made.
++    review_order_stale_since: Option<std::time::Instant>,
++    /// Waits for a changed diff to hold still, then makes the order again.
++    _review_order_refresh_task: Option<Task<()>>,
+     merge_request: Option<MergeRequestHeader>,
+     /// The changewalk CLI that opened the review, which every host call
+     /// and draft goes through. None without a hand-off.
+@@ -388,19 +396,22 @@ impl DiffMultibuffer {
+         let branch_diff_subscription = cx.subscribe_in(
+             &branch_diff,
+             window,
+-            move |this, _git_store, event, window, cx| match event {
+-                BranchDiffEvent::FileListChanged => {
+-                    this._task = window.spawn(cx, {
+-                        let this = cx.weak_entity();
+-                        async |cx| Self::refresh(this, cx).await
+-                    })
+-                }
+-                BranchDiffEvent::DiffBaseChanged => {
+-                    this.pending_scroll.take();
+-                    this._task = window.spawn(cx, {
+-                        let this = cx.weak_entity();
+-                        async |cx| Self::refresh(this, cx).await
+-                    })
++            move |this, _git_store, event, window, cx| {
++                this.refresh_review_order_when_still(window, cx);
++                match event {
++                    BranchDiffEvent::FileListChanged => {
++                        this._task = window.spawn(cx, {
++                            let this = cx.weak_entity();
++                            async |cx| Self::refresh(this, cx).await
++                        })
++                    }
++                    BranchDiffEvent::DiffBaseChanged => {
++                        this.pending_scroll.take();
++                        this._task = window.spawn(cx, {
++                            let this = cx.weak_entity();
++                            async |cx| Self::refresh(this, cx).await
++                        })
++                    }
+                 }
+             },
+         );
+@@ -456,6 +467,9 @@ impl DiffMultibuffer {
+             _review_notes_task: None,
+             pending_notes: None,
+             _review_order_wait_task: None,
++            review_order_diff: String::new(),
++            review_order_stale_since: None,
++            _review_order_refresh_task: None,
+             merge_request: None,
+             engine: None,
+             guide_change: None,
+@@ -678,6 +692,9 @@ impl DiffMultibuffer {
+         };
+         if order.is_none() {
+             self._review_notes_task.take();
++            self._review_order_refresh_task.take();
++            self.review_order_stale_since = None;
++            self.review_order_diff.clear();
+         }
+         if self.review_order == order {
+             cx.notify();
+@@ -2808,6 +2825,69 @@ impl DiffMultibuffer {
+     /// the cached one, else one the model writes now. The order lands as
+     /// soon as the model gives it, then each file's notes as it writes them.
+     pub(crate) fn suggest_review_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        self.make_review_order(false, window, cx);
++    }
++
++    /// Whether a guide is on its way: its order, or the notes after it.
++    fn review_guide_is_running(&self) -> bool {
++        self.review_order_state == ReviewOrderState::Suggesting
++            || self
++                ._review_notes_task
++                .as_ref()
++                .is_some_and(|task| !task.is_ready())
++    }
++
++    /// The diff changed, or may have, under the reading order. Makes the
++    /// order again when the diff has held still, and at the latest some
++    /// time after its first change; the guide crate says how long each is.
++    /// Work in progress changes a diff many times, and each guide of a
++    /// changed diff asks the model, so one is made for the diff at rest.
++    ///
++    /// ```text
++    /// change … change ── still ──► guide again ──► order and notes redrawn
++    /// ```
++    ///
++    /// With no order on screen there is none to keep right.
++    fn refresh_review_order_when_still(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
++        let secs = std::time::Duration::from_secs;
++
++        if self.review_order.is_none() {
++            return;
++        }
++        let now = std::time::Instant::now();
++        let first = *self.review_order_stale_since.get_or_insert(now);
++        let latest = first + secs(changewalk_guide::REFRESH_LATEST_SECS);
++        let wait =
++            secs(changewalk_guide::REFRESH_QUIET_SECS).min(latest.saturating_duration_since(now));
++        self._review_order_refresh_task = Some(cx.spawn_in(window, async move |this, cx| {
++            cx.background_executor().timer(wait).await;
++            // A guide on its way is left to end: the next keeps from it.
++            loop {
++                let ready = this.update(cx, |this, cx| {
++                    !this.review_guide_is_running() && !this.is_loading(cx)
++                });
++                match ready {
++                    Ok(true) => break,
++                    Ok(false) => cx.background_executor().timer(POLL_INTERVAL).await,
++                    Err(_) => return,
++                }
++            }
++            this.update_in(cx, |this, window, cx| {
++                this.review_order_stale_since = None;
++                if this.review_order.is_some() {
++                    this.make_review_order(true, window, cx);
++                }
++            })
++            .ok();
++        }));
++    }
++
++    /// Makes the reading order. A `refresh` is for a diff that changed
++    /// under the order on screen: it makes nothing when the diff is the
++    /// one that order is of. It works unseen, and what goes wrong is
++    /// logged and not shown, since the order on screen stays.
++    fn make_review_order(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+         if self.review_order_state == ReviewOrderState::Suggesting
+             || !AgentSettings::get_global(cx).enabled(cx)
+         {
+@@ -2818,15 +2898,19 @@ impl DiffMultibuffer {
+             DiffBase::Merge { base_ref } => base_ref.to_string(),
+             DiffBase::Head => "HEAD".to_string(),
+             DiffBase::Index | DiffBase::Staged => {
+-                self.fail_review_order(
+-                    "a reading order needs a diff against a commit or a branch".into(),
+-                    cx,
+-                );
++                if !refresh {
++                    self.fail_review_order(
++                        "a reading order needs a diff against a commit or a branch".into(),
++                        cx,
++                    );
++                }
+                 return;
+             }
+         };
+         let Some(work_dir) = self.work_dir(cx) else {
+-            self.fail_review_order("the diff is in no repository".into(), cx);
++            if !refresh {
++                self.fail_review_order("the diff is in no repository".into(), cx);
++            }
+             return;
+         };
+         let (title, description) = self.guide_change.clone().unwrap_or_default();
+@@ -2835,13 +2919,20 @@ impl DiffMultibuffer {
+             base,
+             title,
+             description,
++            shown: if refresh {
++                self.review_order_diff.clone()
++            } else {
++                String::new()
++            },
+             http: cx.http_client(),
+             executor: cx.background_executor().clone(),
+         };
+ 
+         self.pending_notes.take();
+-        self.review_order_state = ReviewOrderState::Suggesting;
+-        cx.notify();
++        if !refresh {
++            self.review_order_state = ReviewOrderState::Suggesting;
++            cx.notify();
++        }
+         let (steps_tx, mut steps) = futures::channel::mpsc::unbounded();
+         let review = cx.background_spawn(review_guide::make(request, steps_tx));
+         // Setting the order drops `_review_order_task`, so the stream runs
+@@ -2859,8 +2950,8 @@ impl DiffMultibuffer {
+             }
+             let result = review.await;
+             this.update_in(cx, |this, window, cx| match result {
+-                Ok((review, warning)) => {
+-                    match review.as_ref().and_then(ReviewOrder::from_json) {
++                Ok(made) => {
++                    match made.review.as_ref().and_then(ReviewOrder::from_json) {
+                         Some(order) => {
+                             let with_notes = order.entries().iter();
+                             let with_notes = with_notes.filter(|entry| !entry.notes.is_empty());
+@@ -2871,16 +2962,23 @@ impl DiffMultibuffer {
+                             );
+                             this.set_review_order(Some(Arc::new(order)), window, cx)
+                         }
++                        None if refresh => {}
+                         None => {
+                             this.review_order_state = ReviewOrderState::Idle;
+                             cx.notify();
+                         }
+                     }
+-                    if let Some(warning) = warning {
++                    this.review_order_diff = made.diff;
++                    if let Some(warning) = made.warning {
+                         log::warn!("review guide: {warning}");
+-                        this.show_workspace_error(format!("The review order: {warning}"), cx);
++                        if !refresh {
++                            this.show_workspace_error(format!("The review order: {warning}"), cx);
++                        }
+                     }
+                 }
++                Err(error) if refresh => {
++                    log::warn!("review guide: the reading order was not made again: {error:#}");
++                }
+                 Err(error) => this.fail_review_order(format!("{error:#}").into(), cx),
+             })
+             .ok();
+@@ -3866,6 +3964,7 @@ impl DiffMultibuffer {
+                     .ok();
+             }
+             EditorEvent::Saved => {
++                self.refresh_review_order_when_still(window, cx);
+                 self._task =
+                     cx.spawn_in(window, async move |this, cx| Self::refresh(this, cx).await);
+             }
+@@ -3901,6 +4000,7 @@ impl DiffMultibuffer {
+             let conflict_set = conflict_set.clone();
+             move |this, _, event, window, cx| match event {
+                 buffer_diff::BufferDiffEvent::DiffChanged(_) => {
++                    this.refresh_review_order_when_still(window, cx);
+                     this.buffer_ranges_changed(
+                         repo_path.clone(),
+                         path_key.clone(),
+diff --git a/crates/git_ui/src/review_guide.rs b/crates/git_ui/src/review_guide.rs
+index 3d722a925f..3899c29c4b 100644
+--- a/crates/git_ui/src/review_guide.rs
++++ b/crates/git_ui/src/review_guide.rs
+@@ -7,6 +7,10 @@
+ //! posts the requests, and reads and writes the files the crate asks for.
+ //! So a branch diff has a reading order whether or not the changewalk CLI
+ //! opened it.
++//!
++//! When the diff changes under the order, the diff view asks again and
++//! says which diff its order is of. The crate then keeps what still holds
++//! of the last guide, and asks the model for the rest.
+ 
+ use anyhow::{Context as _, Result, anyhow, bail};
+ use changewalk_guide::{Event, Job, Next, Request};
+@@ -37,13 +41,23 @@ pub struct GuideRequest {
+     /// opened with no change.
+     pub title: String,
+     pub description: String,
++    /// The `diff` of the guide on screen, when the diff may have changed
++    /// under it; empty to make the guide whatever is on screen.
++    pub shown: String,
+     pub http: Arc<dyn HttpClient>,
+     pub executor: BackgroundExecutor,
+ }
+ 
+-/// A guide as it ends: `{"guide_version": …, "order": […]}`, none when the
+-/// diff has no files, and what is missing from it, if anything.
+-pub type Made = (Option<Value>, Option<String>);
++/// A guide as it ends.
++pub struct Made {
++    /// `{"guide_version": …, "order": […]}`; none when the diff has no
++    /// files, or is the one the request says is `shown`.
++    pub review: Option<Value>,
++    /// What is missing from the guide, if anything.
++    pub warning: Option<String>,
++    /// The name of the diff, for the `shown` of a later request.
++    pub diff: String,
++}
+ 
+ /// Makes the guide. The order goes to `steps` as soon as the model gives
+ /// it, as `{"order": …}`, then each file's notes as `{"notes": …}`; a
+@@ -68,6 +82,8 @@ async fn make_in(
+         untracked: true,
+         title: request.title.clone(),
+         description: request.description.clone(),
++        repo: request.work_dir.to_string_lossy().into_owned(),
++        shown: request.shown.clone(),
+         os: std::env::consts::OS.to_string(),
+         env,
+     });
+@@ -143,9 +159,17 @@ async fn make_in(
+                 Event::Wrote
+             }
+             Next::More => bail!("the guide asked for more lines with nothing running"),
+-            Next::Done { review, warning } => {
++            Next::Done {
++                review,
++                warning,
++                diff,
++            } => {
+                 let review = review.map(serde_json::to_value).transpose()?;
+-                return Ok((review, warning));
++                return Ok(Made {
++                    review,
++                    warning,
++                    diff,
++                });
+             }
+             Next::Fail { message } => bail!(message),
+         };
+@@ -324,11 +348,12 @@ mod tests {
+         std::fs::write(&claude, script).unwrap();
+         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+ 
+-        let request = || GuideRequest {
++        let request = |shown: &str| GuideRequest {
+             work_dir: clone.clone(),
+             base: "main".into(),
+             title: String::new(),
+             description: String::new(),
++            shown: shown.into(),
+             http: FakeHttpClient::with_404_response(),
+             executor: cx.executor(),
+         };
+@@ -338,7 +363,8 @@ mod tests {
+             ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+             ("HOME", scratch.display().to_string()),
+         ];
+-        let (review, shown) = make_with_env(request(), &env).await.unwrap();
++        let (made, shown) = make_with_env(request(""), &env).await.unwrap();
++        let review = made.review.unwrap();
+         let paths = |review: &Value| -> Vec<String> {
+             review["order"]
+                 .as_array()
+@@ -354,9 +380,41 @@ mod tests {
+ 
+         // The same diff again comes from the cache: `claude` is gone.
+         std::fs::remove_file(&claude).unwrap();
+-        let (cached, shown) = make_with_env(request(), &env).await.unwrap();
+-        assert_eq!(cached, review);
++        let (cached, shown) = make_with_env(request(""), &env).await.unwrap();
++        assert_eq!(cached.review, Some(review.clone()));
++        assert_eq!(cached.diff, made.diff);
+         assert!(shown.is_empty());
++
++        // A view that shows the guide of this diff is told that it holds.
++        let (held, _) = make_with_env(request(&made.diff), &env).await.unwrap();
++        assert_eq!(held.review, None);
++        assert_eq!(held.diff, made.diff);
++
++        // `b.rs` changes under the view. The order is asked of the whole
++        // diff; notes are asked for `b.rs` alone, and `a.rs` keeps its own.
++        std::fs::write(clone.join("b.rs"), "fn b() { a() }\n").unwrap();
++        let script = format!(
++            "#!/bin/sh\nprompt=$(cat)\n\
++             if printf '%s' \"$prompt\" | grep -q 'read a diff in the best order'; then\n\
++             echo '{}'\nelse\n\
++             [ \"$(printf '%s' \"$prompt\" | tail -n 1)\" = '- b.rs' ] || exit 1\n\
++             echo '{}'\nfi\necho '{end}'\n",
++            line(
++                r#"[{"path": "a.rs", "reason": "Other."}, {"path": "b.rs", "reason": "Calls a."}]"#
++            ),
++            line(r#"[{"path": "b.rs", "notes": [{"line": 1, "note": "B"}]}]"#),
++        );
++        std::fs::write(&claude, script).unwrap();
++        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
++        let (changed, shown) = make_with_env(request(&made.diff), &env).await.unwrap();
++        let changed_review = changed.review.unwrap();
++        assert_ne!(changed.diff, made.diff);
++        assert_eq!(paths(&changed_review), ["a.rs", "b.rs"]);
++        assert_eq!(changed_review["order"][0]["reason"], "First.");
++        assert_eq!(changed_review["order"][0]["notes"][0]["text"], "N");
++        assert_eq!(changed_review["order"][1]["notes"][0]["text"], "B");
++        assert_eq!(shown[0]["order"][0]["notes"][0]["text"], "N");
++        assert_eq!(shown[1]["notes"]["path"], "b.rs");
+         std::fs::remove_dir_all(&scratch).ok();
+     }
+ 
+@@ -364,11 +422,11 @@ mod tests {
+     async fn make_with_env(
+         request: GuideRequest,
+         env: &[(&str, String)],
+-    ) -> Result<(Value, Vec<Value>)> {
++    ) -> Result<(Made, Vec<Value>)> {
+         let (steps, shown) = futures::channel::mpsc::unbounded();
+         // The sender goes with the call, so the steps end when it does.
+         let made = make_in(request, env_of(env), steps).await?;
+-        Ok((made.0.context("no guide")?, shown.collect().await))
++        Ok((made, shown.collect().await))
+     }
+ 
+     fn env_of(env: &[(&str, String)]) -> BTreeMap<String, String> {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -8,6 +8,10 @@
 //   step(start) ─► run git … ─► step(ran) ─► … ─► ask the model ─► done
 //
 // See `Next` and `Event` in guide/src/job.rs for the whole exchange.
+//
+// When the diff changes under an open review, the editor makes the guide
+// again and says which diff it shows a guide of. The crate then keeps what
+// still holds of the last guide, and asks the model for the rest.
 
 import { spawn } from "child_process";
 import { constants, promises as fs, readFileSync } from "fs";
@@ -26,6 +30,9 @@ export interface GuideRequest {
   /** The change's title and description, when there is a change. */
   title?: string;
   description?: string;
+  /** The `diff` of the guide on screen, when the diff may have changed
+   *  under it. No guide comes back when that guide still holds. */
+  shown?: string;
 }
 
 /** A whole guide: the files in reading order, each with its reason and notes. */
@@ -52,7 +59,7 @@ type Next =
   | { do: "read"; file: string }
   | { do: "write"; file: string; text: string }
   | { do: "more" }
-  | { do: "done"; review: Guide | null; warning: string | null }
+  | { do: "done"; review: Guide | null; warning: string | null; diff: string }
   | { do: "fail"; message: string };
 
 interface Step {
@@ -79,6 +86,8 @@ interface Exports {
   guide_new(ptr: number, len: number): number;
   guide_step(job: number, ptr: number, len: number): bigint;
   guide_drop(job: number): void;
+  guide_refresh_quiet_secs(): number;
+  guide_refresh_latest_secs(): number;
 }
 
 /** `WebAssembly`, which Node provides and the Node type definitions leave out. */
@@ -128,23 +137,37 @@ function step(job: number, event: Event): Step {
   return JSON.parse(text) as Step;
 }
 
+/** How long a changed diff must hold still before its guide is made again,
+ *  and how long after a change it is made at the latest. The crate decides
+ *  both, so every editor waits the same. */
+export function refreshTimes(): { quietMs: number; latestMs: number } {
+  return {
+    quietMs: crate().guide_refresh_quiet_secs() * 1000,
+    latestMs: crate().guide_refresh_latest_secs() * 1000,
+  };
+}
+
 // ---- Making a guide ------------------------------------------------------------
 
 /** Makes the guide of the diff of `request.base` against the working tree.
  *  `show` is called with the order as soon as the model gives it, then with
  *  each file's notes; a cached guide shows nothing and is returned whole.
- *  No guide comes back when the diff has no files. Throws when no order
- *  could be made; a guide that only lacks its notes has a `warning`. */
+ *  No guide comes back when the diff has no files, or is the one
+ *  `request.shown` names. `diff` names the diff, for the `shown` of a later
+ *  request. Throws when no order could be made; a guide that only lacks
+ *  its notes has a `warning`. */
 export async function makeGuide(
   request: GuideRequest,
   show: (shown: Shown) => void,
   signal?: AbortSignal,
-): Promise<{ guide?: Guide; warning?: string }> {
+): Promise<{ guide?: Guide; warning?: string; diff: string }> {
   const job = start({
     base: request.base,
     untracked: request.untracked,
     title: request.title ?? "",
     description: request.description ?? "",
+    repo: request.repo,
+    shown: request.shown ?? "",
     os: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux",
     env: process.env,
   });
@@ -181,7 +204,7 @@ export async function makeGuide(
           break;
         }
         case "done":
-          return { guide: next.review ?? undefined, warning: next.warning ?? undefined };
+          return { guide: next.review ?? undefined, warning: next.warning ?? undefined, diff: next.diff };
         case "fail":
           throw new Error(next.message);
         case "more":

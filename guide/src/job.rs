@@ -4,16 +4,18 @@
 //!
 //! ```text
 //! Start ─► commit of the base ─► list files ─► each file's lines
+//!       ─► the diff the editor shows a guide of? ── yes ─► Done, no guide
 //!       ─► cache hit? ── yes ─► Done
 //!              │ no
 //!              ▼
-//!          find a model ─► ask for the order ─► show it
-//!                       ─► ask for the notes ─► show each file's as it comes
-//!                       ─► write the cache ─► Done
+//!          read the last guide of this review, and keep what still holds
+//!       ─► find a model ─► ask for the order ─► show it
+//!                       ─► ask for the notes no file keeps ─► show each file's
+//!                       ─► write the cache, and the last guide ─► Done
 //! ```
 
 use crate::{
-    Error, GUIDE_VERSION, Guide, Result, Review, error,
+    Error, GUIDE_VERSION, Guide, Last, Result, Review, error,
     git::{self, GitCommand, Listed},
     model::{self, ApiStream, ClaudeStream},
     prompt::ChangedFile,
@@ -35,6 +37,16 @@ pub struct Request {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// The clone's directory. With the title and description it names the
+    /// review, so that a guide of its next diff can keep parts of this one.
+    /// Empty: nothing is kept.
+    #[serde(default)]
+    pub repo: String,
+    /// The `diff` of the guide the editor shows, when it asks again because
+    /// the diff may have changed. A diff of that name is `Done` with no
+    /// guide: the one on screen holds.
+    #[serde(default)]
+    pub shown: String,
     /// `macos`, `linux` or `windows`.
     pub os: String,
     /// The editor's environment: where the cache is, how a model is
@@ -127,11 +139,14 @@ pub enum Next {
     },
     /// Keep reporting the lines of the run or post under way.
     More,
-    /// The guide; none when the diff has no files. A `warning` says what is
-    /// missing from it.
+    /// The guide; none when the diff has no files, or is the one the
+    /// request says is `shown`. A `warning` says what is missing from it.
+    /// `diff` names the diff, for the `shown` of a later request; empty
+    /// when the diff has no files.
     Done {
         review: Option<Review>,
         warning: Option<String>,
+        diff: String,
     },
     Fail {
         message: String,
@@ -156,7 +171,11 @@ pub struct Job {
     /// The commit the diff is against.
     base: String,
     guide: Option<Guide>,
+    /// The name of the diff: of what the model is asked about it.
+    diff: String,
     cache_file: Option<String>,
+    /// Where the last guide of this review is kept.
+    last_file: Option<String>,
     access: Option<Access>,
 }
 
@@ -174,9 +193,12 @@ enum State {
         files: Vec<ChangedFile>,
     },
     Cache,
+    /// Reading the last guide of this review.
+    Last,
     Find,
     Ask(Ask),
     Store(Review),
+    StoreLast(Review),
     End,
 }
 
@@ -213,7 +235,9 @@ impl Job {
             state: State::Start,
             base: String::new(),
             guide: None,
+            diff: String::new(),
             cache_file: None,
+            last_file: None,
             access: None,
         }
     }
@@ -292,14 +316,20 @@ impl Job {
                     .and_then(|text| serde_json::from_str::<Review>(&text).ok())
                     .filter(|review| review.guide_version == GUIDE_VERSION);
                 match cached {
-                    Some(review) => Ok(Next::Done {
-                        review: Some(review),
-                        warning: None,
-                    }),
-                    None => self.find_model(),
+                    Some(review) => Ok(self.done(Some(review), None)),
+                    None => self.read_last(),
                 }
             }
-            (State::Cache, Event::Failed { .. }) => self.find_model(),
+            (State::Cache, Event::Failed { .. }) => self.read_last(),
+
+            (State::Last, Event::Text { text }) => {
+                let last = text.and_then(|text| serde_json::from_str::<Last>(&text).ok());
+                if let (Some(last), Some(guide)) = (last, &mut self.guide) {
+                    guide.keep_from(&last);
+                }
+                self.find_model()
+            }
+            (State::Last, Event::Failed { .. }) => self.find_model(),
 
             (State::Find, Event::Found { path: Some(path) }) => {
                 self.access = Some(Access::Claude(path));
@@ -377,10 +407,20 @@ impl Job {
                 self.replied(ask.notes, reply, show)
             }
 
-            (State::Store(review), Event::Wrote | Event::Failed { .. }) => Ok(Next::Done {
-                review: Some(review),
-                warning: None,
-            }),
+            (State::Store(review), Event::Wrote | Event::Failed { .. }) => {
+                match (&self.last_file, &self.guide) {
+                    (Some(file), Some(guide)) => {
+                        let text = serde_json::to_string(&guide.last(&review)).unwrap_or_default();
+                        let file = file.clone();
+                        self.state = State::StoreLast(review);
+                        Ok(Next::Write { file, text })
+                    }
+                    _ => Ok(self.done(Some(review), None)),
+                }
+            }
+            (State::StoreLast(review), Event::Wrote | Event::Failed { .. }) => {
+                Ok(self.done(Some(review), None))
+            }
 
             (_, Event::Failed { message }) => error(message),
             _ => error("the editor reported a step the guide did not ask for"),
@@ -409,20 +449,25 @@ impl Job {
             return Ok(run_git(command));
         }
         if files.is_empty() {
-            return Ok(Next::Done {
-                review: None,
-                warning: None,
-            });
+            return Ok(self.done(None, None));
         }
         let guide = Guide::new(&self.request.title, &self.request.description, files);
-        self.cache_file = cache_dir(&self.request.os, &self.request.env).map(|dir| {
-            let separator = if self.request.os == "windows" {
-                '\\'
-            } else {
-                '/'
-            };
-            format!("{dir}{separator}{}", guide.cache_name())
-        });
+        self.diff = guide.cache_name();
+        if self.diff == self.request.shown {
+            // The editor shows the guide of this very diff.
+            return Ok(self.done(None, None));
+        }
+        let dir = cache_dir(&self.request.os, &self.request.env);
+        let separator = if self.request.os == "windows" {
+            '\\'
+        } else {
+            '/'
+        };
+        let file = |name: String| dir.as_ref().map(|dir| format!("{dir}{separator}{name}"));
+        self.cache_file = file(self.diff.clone());
+        self.last_file = Some(&self.request.repo)
+            .filter(|repo| !repo.is_empty())
+            .and_then(|repo| file(guide.last_name(repo)));
         self.guide = Some(guide);
         match &self.cache_file {
             Some(file) => {
@@ -430,6 +475,25 @@ impl Job {
                 Ok(Next::Read { file: file.clone() })
             }
             None => self.find_model(),
+        }
+    }
+
+    /// Reads the last guide of this review, to keep what still holds of it.
+    fn read_last(&mut self) -> Result<Next> {
+        match &self.last_file {
+            Some(file) => {
+                self.state = State::Last;
+                Ok(Next::Read { file: file.clone() })
+            }
+            None => self.find_model(),
+        }
+    }
+
+    fn done(&self, review: Option<Review>, warning: Option<String>) -> Next {
+        Next::Done {
+            review,
+            warning,
+            diff: self.diff.clone(),
         }
     }
 
@@ -521,7 +585,11 @@ impl Job {
         if !notes {
             let review = guide.order(&reply?)?;
             show.push(json!(review));
-            return self.ask(true, 0);
+            if guide.wants_notes() {
+                return self.ask(true, 0);
+            }
+            // Every file keeps its notes: the model is not asked for any.
+            return Ok(self.store(review, None));
         }
         // An order without notes still guides, so a failed notes request is
         // a warning. Such a guide is not cached: the next one may have them.
@@ -532,17 +600,19 @@ impl Job {
                 Some(format!("the reading order has no notes: {error}")),
             ),
         };
+        Ok(self.store(review, warning))
+    }
+
+    /// Writes a whole guide to the cache, or ends with one that is not.
+    fn store(&mut self, review: Review, warning: Option<String>) -> Next {
         match (&self.cache_file, &warning) {
             (Some(file), None) => {
                 let text = serde_json::to_string(&review).unwrap_or_default();
                 let file = file.clone();
                 self.state = State::Store(review);
-                Ok(Next::Write { file, text })
+                Next::Write { file, text }
             }
-            _ => Ok(Next::Done {
-                review: Some(review),
-                warning,
-            }),
+            _ => self.done(Some(review), warning),
         }
     }
 
@@ -603,14 +673,18 @@ mod tests {
     #[derive(Default)]
     struct Editor {
         api_key: bool,
-        /// The cache file's text, if the cache has one.
-        cached: Option<String>,
+        /// The files the editor has written, by name: the cache.
+        files: BTreeMap<String, String>,
+        /// The tracked files that differ, each with its lines; `b.rs` with
+        /// one changed line when empty. `a.rs` is new in every diff.
+        changed: Vec<(&'static str, &'static str)>,
+        /// The diff the editor says it shows a guide of.
+        on_screen: String,
         /// The lines `claude` or the API writes for the order, then the notes.
         replies: Vec<Vec<String>>,
         /// The status of each post, in turn; 200 when none is left.
         statuses: Vec<u16>,
         shown: Vec<Value>,
-        written: Option<(String, String)>,
         asked: Vec<Next>,
     }
 
@@ -636,12 +710,46 @@ mod tests {
                 untracked: true,
                 title: "Retry requests".into(),
                 description: String::new(),
+                repo: "/clone".into(),
+                shown: self.on_screen.clone(),
                 os: "linux".into(),
                 env,
             }
         }
 
-        /// Makes a guide of a diff with `b.rs` changed and `a.rs` new.
+        /// The tracked files that differ, each with its lines.
+        fn changed(&self) -> Vec<(&'static str, &'static str)> {
+            if self.changed.is_empty() {
+                vec![("b.rs", "@@ -4 +4 @@\n-old\n+new\n")]
+            } else {
+                self.changed.clone()
+            }
+        }
+
+        /// The one file of the cache whose name starts with `prefix`.
+        fn file(&self, prefix: &str) -> (&String, &String) {
+            let mut files = self.files.iter().filter(|(name, _)| {
+                name.rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with(prefix))
+            });
+            let file = files.next().expect("no such file is written");
+            assert!(files.next().is_none(), "more than one {prefix} file");
+            file
+        }
+
+        /// What `claude` was given on stdin, for each time it was asked.
+        fn prompts(&self) -> Vec<&str> {
+            self.asked
+                .iter()
+                .map(|next| match next {
+                    Next::Run { stdin, .. } => stdin.as_str(),
+                    _ => panic!("the model was not asked through claude"),
+                })
+                .collect()
+        }
+
+        /// Makes a guide of the diff: `changed`, and `a.rs` new.
         fn make(&mut self) -> Next {
             let mut job = Job::new(self.request());
             let mut step = job.step(Event::Start);
@@ -654,11 +762,18 @@ mod tests {
                             stdout: stdout.into(),
                             stderr: String::new(),
                         };
+                        let changed = self.changed();
                         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                             ["merge-base", "origin/main", "HEAD"] => ran("abc123\n"),
-                            ["diff", "--name-status", .., "abc123", "--"] => ran("M\0b.rs\0"),
+                            ["diff", "--name-status", .., "abc123", "--"] => {
+                                let list = changed.iter().map(|(path, _)| format!("M\0{path}\0"));
+                                ran(&list.collect::<String>())
+                            }
                             ["ls-files", ..] => ran("a.rs\0"),
-                            [.., "abc123", "--", "b.rs"] => ran("@@ -4 +4 @@\n-old\n+new\n"),
+                            [.., "abc123", "--", path] => {
+                                let file = changed.iter().find(|(name, _)| *name == path);
+                                ran(file.unwrap_or_else(|| panic!("unexpected file {path}")).1)
+                            }
                             [.., "/dev/null", "a.rs"] => Event::Ran {
                                 code: 1,
                                 stdout: "@@ -0,0 +1 @@\n+fn a() {}\n".into(),
@@ -667,8 +782,8 @@ mod tests {
                             _ => panic!("unexpected git {args:?}"),
                         }
                     }
-                    Next::Read { .. } => Event::Text {
-                        text: self.cached.clone(),
+                    Next::Read { file } => Event::Text {
+                        text: self.files.get(&file).cloned(),
                     },
                     Next::Find { name, dirs } => {
                         assert_eq!(name, "claude");
@@ -714,7 +829,7 @@ mod tests {
                         }
                     }
                     Next::Write { file, text } => {
-                        self.written = Some((file, text));
+                        self.files.insert(file, text);
                         Event::Wrote
                     }
                     Next::More => panic!("More outside a stream"),
@@ -749,6 +864,7 @@ mod tests {
         let Next::Done {
             review: Some(review),
             warning: None,
+            diff,
         } = editor.make()
         else {
             panic!("no guide");
@@ -779,26 +895,211 @@ mod tests {
         assert!(stdin.contains("Title: Retry requests"), "{stdin}");
         assert!(!in_repo && *lines);
 
-        let (file, text) = editor.written.unwrap();
-        assert!(
-            file.starts_with("/home/ada/.cache/changewalk/review/guide-"),
-            "{file}"
-        );
-        assert_eq!(serde_json::from_str::<Review>(&text).unwrap(), review);
+        // The cache file has the diff's name, and the last guide of the
+        // review is kept beside it.
+        let (file, text) = editor.file("guide-");
+        assert_eq!(file, &format!("/home/ada/.cache/changewalk/review/{diff}"));
+        assert_eq!(serde_json::from_str::<Review>(text).unwrap(), review);
+        assert_eq!(editor.files.len(), 2);
+        editor.file("last-");
 
         // The same diff again is read from that file, and no model is asked.
         let mut again = Editor {
-            cached: Some(text),
+            files: editor.files.clone(),
             ..Editor::default()
         };
-        assert_eq!(
-            again.make(),
-            Next::Done {
-                review: Some(review),
-                warning: None
-            }
-        );
+        let cached = Next::Done {
+            review: Some(review),
+            warning: None,
+            diff: diff.clone(),
+        };
+        assert_eq!(again.make(), cached);
         assert!(again.asked.is_empty() && again.shown.is_empty());
+
+        // An editor that shows the guide of this diff is told that it
+        // holds, and nothing is read.
+        let mut on_screen = Editor {
+            on_screen: diff.clone(),
+            ..Editor::default()
+        };
+        let holds = Next::Done {
+            review: None,
+            warning: None,
+            diff,
+        };
+        assert_eq!(on_screen.make(), holds);
+    }
+
+    fn notes_reply(json: &str) -> Vec<String> {
+        vec![claude_line(json), claude_end()]
+    }
+
+    /// A guide of the usual diff, with a note on each file.
+    fn editor_with_a_guide() -> Editor {
+        let mut editor = Editor {
+            replies: vec![
+                order_reply(),
+                notes_reply(
+                    r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "Defines the helper."}]},
+                        {"path": "b.rs", "notes": [{"line": 4, "note": "Retries once."}]}]"#,
+                ),
+            ],
+            ..Editor::default()
+        };
+        assert!(matches!(editor.make(), Next::Done { warning: None, .. }));
+        editor.asked.clear();
+        editor.shown.clear();
+        editor
+    }
+
+    #[test]
+    fn a_changed_diff_is_ordered_whole_and_only_its_changed_files_get_new_notes() {
+        let mut editor = editor_with_a_guide();
+        let whole_notes_prompt = |editor: &Editor| editor.prompts()[1].to_string();
+
+        // `b.rs` changes; `a.rs` does not.
+        editor.changed = vec![("b.rs", "@@ -4 +4,2 @@\n-old\n+new\n+newer\n")];
+        editor.replies = vec![
+            vec![
+                claude_line(r#"[{"path": "a.rs", "reason": "Other words."},"#),
+                claude_line(r#" {"path": "b.rs", "reason": "Retries twice."}]"#),
+                claude_end(),
+            ],
+            // Notes the model writes for a kept file are not taken.
+            notes_reply(
+                r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "Again."}]},
+                    {"path": "b.rs", "notes": [{"line": 5, "note": "Retries twice."}]}]"#,
+            ),
+        ];
+        let Next::Done {
+            review: Some(review),
+            warning: None,
+            ..
+        } = editor.make()
+        else {
+            panic!("no guide");
+        };
+
+        // The order is asked of the whole diff, as for a first guide.
+        let prompts = editor.prompts();
+        assert!(
+            prompts[0].contains("### a.rs (added, +1 -0)"),
+            "{}",
+            prompts[0]
+        );
+        assert!(prompts[0].contains("+    5 |newer"), "{}", prompts[0]);
+        assert!(!prompts[0].contains("these files only"));
+        // The notes prompt shows the whole diff too, and asks for `b.rs`.
+        assert!(prompts[1].contains("+    1 |fn a() {}"), "{}", prompts[1]);
+        assert!(prompts[1].ends_with("these files only. The other files have their notes already; they are listed so that a note can say how a part connects to them.\n- b.rs\n"), "{}", prompts[1]);
+
+        // The model orders the files anew; `a.rs` keeps its reason and note.
+        let paths: Vec<_> = review.order.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "b.rs"]);
+        assert_eq!(review.order[0].reason, "Helps.");
+        assert_eq!(review.order[0].notes[0].text, "Defines the helper.");
+        assert_eq!(review.order[1].reason, "Retries twice.");
+        assert_eq!(review.order[1].notes[0].line, 5);
+        // The order is shown with the kept note on it, then the new notes.
+        assert_eq!(editor.shown.len(), 2);
+        assert_eq!(
+            editor.shown[0]["order"][0]["notes"][0]["text"],
+            json!("Defines the helper.")
+        );
+        assert_eq!(editor.shown[1]["notes"]["path"], json!("b.rs"));
+
+        // The new guide is now the last of the review, and the cache has both.
+        assert_eq!(editor.files.len(), 3);
+        let last: Last = serde_json::from_str(editor.file("last-").1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&last).unwrap()["review"],
+            json!(review)
+        );
+
+        // With no last guide, the same diff asks for every file's notes.
+        let mut fresh = Editor {
+            changed: editor.changed.clone(),
+            replies: vec![order_reply(), notes_reply("[]")],
+            ..Editor::default()
+        };
+        fresh.make();
+        assert_eq!(
+            format!(
+                "{}\n{}\n- b.rs\n",
+                whole_notes_prompt(&fresh),
+                crate::NOTES_ONLY_FOR
+            ),
+            prompts[1]
+        );
+    }
+
+    #[test]
+    fn text_that_names_a_changed_file_is_not_kept() {
+        let mut editor = Editor {
+            replies: vec![
+                order_reply(),
+                notes_reply(
+                    r#"[{"path": "a.rs", "notes": [{"line": 1, "note": "Called from b.rs to retry."}]}]"#,
+                ),
+            ],
+            ..Editor::default()
+        };
+        editor.make();
+        editor.asked.clear();
+
+        editor.changed = vec![("b.rs", "@@ -4 +4 @@\n-old\n+no retry\n")];
+        editor.replies = vec![order_reply(), notes_reply("[]")];
+        let Next::Done {
+            review: Some(review),
+            ..
+        } = editor.make()
+        else {
+            panic!("no guide");
+        };
+        // The note on `a.rs` says what `b.rs` did, so both are asked again.
+        assert!(!editor.prompts()[1].contains("these files only"));
+        assert!(review.order.iter().all(|entry| entry.notes.is_empty()));
+    }
+
+    #[test]
+    fn a_diff_that_only_lost_a_file_asks_for_no_notes() {
+        let both = vec![
+            ("b.rs", "@@ -4 +4 @@\n-old\n+new\n"),
+            ("c.rs", "@@ -1 +1 @@\n-x\n+y\n"),
+        ];
+        let mut editor = Editor {
+            changed: both,
+            replies: vec![
+                vec![
+                    claude_line(
+                        r#"[{"path": "b.rs", "reason": "Retries."}, {"path": "c.rs", "reason": "Sets y."},"#,
+                    ),
+                    claude_line(r#" {"path": "a.rs", "reason": "Helps."}]"#),
+                    claude_end(),
+                ],
+                notes_reply(r#"[{"path": "b.rs", "notes": [{"line": 4, "note": "N"}]}]"#),
+            ],
+            ..Editor::default()
+        };
+        editor.make();
+        editor.asked.clear();
+
+        // `c.rs` is reverted. The order is asked; every note is kept.
+        editor.changed = vec![("b.rs", "@@ -4 +4 @@\n-old\n+new\n")];
+        editor.replies = vec![order_reply()];
+        let Next::Done {
+            review: Some(review),
+            warning: None,
+            ..
+        } = editor.make()
+        else {
+            panic!("no guide");
+        };
+        assert_eq!(editor.prompts().len(), 1);
+        assert_eq!(review.order.len(), 2);
+        assert_eq!(review.order[0].notes[0].text, "N");
+        // Its guide is cached beside the first one.
+        assert_eq!(editor.files.len(), 3);
     }
 
     #[test]
@@ -819,6 +1120,7 @@ mod tests {
         let Next::Done {
             review: Some(review),
             warning: None,
+            ..
         } = editor.make()
         else {
             panic!("no guide");
@@ -852,6 +1154,7 @@ mod tests {
         let Next::Done {
             review: Some(review),
             warning: Some(warning),
+            ..
         } = editor.make()
         else {
             panic!("no guide");
@@ -859,7 +1162,7 @@ mod tests {
         assert_eq!(review.order.len(), 2);
         assert!(warning.contains("no notes"), "{warning}");
         assert!(warning.contains("Overloaded"), "{warning}");
-        assert!(editor.written.is_none());
+        assert!(editor.files.is_empty());
     }
 
     #[test]
@@ -912,7 +1215,8 @@ mod tests {
             job.step(ran("")).next,
             Next::Done {
                 review: None,
-                warning: None
+                warning: None,
+                diff: String::new(),
             }
         );
     }
