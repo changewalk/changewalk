@@ -61,6 +61,11 @@ the `claude` command (Claude Code) signed in. The diff opens as soon as the
 files have an order. The notes come in after, a file at a time. A guide is
 cached, so the same diff opens at once the next time.
 
+When files of the clone change while the review is open, the extension makes
+the guide again after 20 s with no change. Files whose changed lines are the
+same keep their notes. The reasons and notes are redrawn in place. If the
+files or their order changed, a message offers to open the diff again.
+
 The logic is the [`guide/`](../../guide) crate, which Zed uses too. The
 extension loads it as WebAssembly (`out/guide.wasm`) and only does its input
 and output (`src/guide.ts`). See

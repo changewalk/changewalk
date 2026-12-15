@@ -62,6 +62,10 @@ guide/ crate ──► says: run git …, ask the model …, read the cache …
 The model gets the change's title and description from the hand-off. With no
 hand-off it gets the diff alone.
 
+When the diff changes under an open review, the editor makes the guide again
+after the diff has held still for 20 s. The order is asked of the whole diff.
+A file whose changed lines are the same keeps its reason and notes.
+
 A **local branch** has no number. Its hand-off is marked `"local": true`, and
 the editors do not ask the host about it.
 

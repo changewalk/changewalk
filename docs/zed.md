@@ -68,6 +68,10 @@ CLI. The model is reached the same way as on the command line —
 changewalk passes `ANTHROPIC_API_KEY` through when it starts Zed; a Zed that is
 already running keeps the environment it started with.
 
+When the diff changes while it is open, Zed makes the order again after the
+diff has held still for 20 s, and sorts the files again. Files whose changed
+lines are the same keep their notes.
+
 The logic is the `guide/` crate of this repository, which the build script
 copies into the Zed tree. See [design/guide.md](design/guide.md).
 
